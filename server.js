@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const crypto = require('crypto');
 const { Readable } = require('stream');
 const express = require('express');
@@ -30,10 +31,9 @@ if (missing.length || ALLOWED_EMAILS.length === 0) {
   process.exit(1);
 }
 
-const DATA_DIR = path.join(__dirname, 'data');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const TMP_DIR = path.join(__dirname, 'tmp');
-fs.mkdirSync(DATA_DIR, { recursive: true });
+// Server tidak menyimpan data apa pun secara permanen (cocok untuk hosting gratis
+// yang disk-nya terhapus saat restart). Folder ini hanya untuk file upload sementara.
+const TMP_DIR = path.join(os.tmpdir(), 'album-keluarga-uploads');
 fs.mkdirSync(TMP_DIR, { recursive: true });
 
 const SCOPES = [
@@ -60,7 +60,7 @@ const EXT_MIME = {
   '.mkv': 'video/x-matroska',
 };
 
-// ---------- Penyimpanan token (dienkripsi) ----------
+// ---------- Enkripsi token (disimpan di cookie sesi milik tiap pengguna) ----------
 const KEY = crypto.createHash('sha256').update(SESSION_SECRET).digest();
 
 function encrypt(text) {
@@ -78,35 +78,19 @@ function decrypt(value) {
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
 }
 
-function readUsers() {
-  if (!fs.existsSync(USERS_FILE)) return {};
-  return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8') || '{}');
-}
-
-function writeUsers(users) {
-  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
-}
-
-function getUser(email) {
-  const u = readUsers()[email];
-  if (!u) return null;
-  return {
-    email,
-    name: u.name,
-    picture: u.picture,
-    refreshToken: u.refreshToken ? decrypt(u.refreshToken) : null,
-  };
-}
-
-function saveUser(email, { name, picture, refreshToken }) {
-  const users = readUsers();
-  const prev = users[email] || {};
-  users[email] = {
-    name,
-    picture,
-    refreshToken: refreshToken ? encrypt(refreshToken) : prev.refreshToken,
-  };
-  writeUsers(users);
+function userFromSession(session) {
+  if (!session || !session.email || !session.rt) return null;
+  if (!ALLOWED_EMAILS.includes(session.email)) return null;
+  try {
+    return {
+      email: session.email,
+      name: session.name,
+      picture: session.picture,
+      refreshToken: decrypt(session.rt),
+    };
+  } catch {
+    return null; // cookie rusak atau SESSION_SECRET berubah
+  }
 }
 
 // ---------- OAuth ----------
@@ -136,9 +120,8 @@ app.use(
 );
 
 function requireUser(req, res, next) {
-  const email = req.session && req.session.email;
-  const user = email ? getUser(email) : null;
-  if (!user || !user.refreshToken) {
+  const user = userFromSession(req.session);
+  if (!user) {
     return res.status(401).json({ error: 'Belum login', needLogin: true });
   }
   req.user = user;
@@ -198,8 +181,15 @@ app.get('/auth/google/callback', async (req, res) => {
       return res.status(403).type('text').send('Akun ini tidak terdaftar di album keluarga.');
     }
 
-    saveUser(email, { name: data.name, picture: data.picture, refreshToken: tokens.refresh_token });
-    req.session.email = email;
+    if (!tokens.refresh_token) {
+      return res.status(500).type('text').send('Google tidak memberi izin akses offline. Coba masuk lagi.');
+    }
+    req.session = {
+      email,
+      name: data.name || email,
+      picture: data.picture || '',
+      rt: encrypt(tokens.refresh_token),
+    };
     res.redirect('/');
   } catch (err) {
     console.error(err);
@@ -222,7 +212,6 @@ app.get(
   requireUser,
   wrap(async (req, res) => {
     const drive = google.drive({ version: 'v3', auth: req.auth });
-    const users = readUsers();
 
     const r = await drive.files.list({
       q: `'${FOLDER_ID}' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/')`,
@@ -234,7 +223,8 @@ app.get(
     });
 
     const files = (r.data.files || []).map((f) => {
-      const uploadedBy = (f.appProperties && f.appProperties.uploadedBy) || '';
+      const props = f.appProperties || {};
+      const uploadedBy = props.uploadedBy || '';
       return {
         id: f.id,
         name: f.name,
@@ -244,7 +234,7 @@ app.get(
         isVideo: f.mimeType.startsWith('video/'),
         durationMs: f.videoMediaMetadata ? f.videoMediaMetadata.durationMillis : null,
         uploadedBy,
-        uploadedByName: (users[uploadedBy] && users[uploadedBy].name) || uploadedBy,
+        uploadedByName: props.uploadedByName || uploadedBy,
       };
     });
 
@@ -287,7 +277,11 @@ app.post(
           requestBody: {
             name: f.originalname,
             parents: [FOLDER_ID],
-            appProperties: { uploadedBy: req.user.email },
+            // Batas Google: kunci + nilai appProperties maks. 124 byte, jadi nama dipotong
+            appProperties: {
+              uploadedBy: req.user.email,
+              uploadedByName: String(req.user.name || '').slice(0, 40),
+            },
           },
           media: { mimeType: mime, body: fs.createReadStream(f.path) },
           fields: 'id, name',
@@ -376,6 +370,8 @@ app.delete(
     res.json({ ok: true });
   })
 );
+
+app.get('/healthz', (req, res) => res.type('text').send('ok'));
 
 // --- Frontend ---
 app.use(express.static(path.join(__dirname, 'public')));

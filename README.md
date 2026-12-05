@@ -78,13 +78,19 @@ Buka <http://localhost:3000> di laptop, lalu masuk dengan Google.
 
 ## 5. Agar bisa dipakai dari HP (di luar rumah)
 
-`localhost` hanya bisa diakses dari komputer kamu. Untuk HP, aplikasi harus di-deploy ke server online yang punya HTTPS, misalnya **Render**, **Railway**, atau **Google Cloud Run**:
+`localhost` hanya bisa diakses dari komputer kamu. Untuk HP, deploy ke **Render (Web Service, paket Free)**. Gratis dan tidak perlu kartu kredit. Jangan pakai fitur *Blueprint*, karena fitur itu meminta kartu.
 
 1. Upload folder ini ke repositori GitHub (jangan ikutkan `.env`, sudah ada di `.gitignore`).
-2. Buat service baru di platform tersebut, set **start command** `npm start`, dan isi semua variabel dari `.env` di menu Environment.
-3. Set `BASE_URL` ke alamat online (misalnya `https://album-keluarga.onrender.com`).
-4. Tambahkan redirect URI `https://alamat-online/auth/google/callback` di Google Cloud Console (Credentials).
-5. Buka alamat itu di HP Android dan iPhone, lalu masuk dengan Google.
+2. Di Render: **New → Web Service** → hubungkan GitHub → pilih repo.
+   - Runtime: **Node**, Build command: `npm install`, Start command: `npm start`
+   - Instance type: **Free**
+   - Health check path (opsional): `/healthz`
+3. Di **Environment**, isi semua variabel dari `.env` (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `DRIVE_FOLDER_ID`, `ALLOWED_EMAILS`, `SESSION_SECRET`, `BASE_URL`). `PORT` tidak perlu diisi karena Render mengisinya sendiri.
+4. Set `BASE_URL` ke alamat dari Render (misalnya `https://album-keluarga.onrender.com`).
+5. Tambahkan redirect URI `https://alamat-render/auth/google/callback` di Google Cloud Console (Credentials).
+6. Buka alamat itu di HP Android dan iPhone, lalu masuk dengan Google.
+
+Catatan paket gratis Render: server tidur setelah sekitar 15 menit tidak dipakai, jadi saat pertama dibuka perlu menunggu sekitar 30–60 detik. Login tidak hilang, karena server tidak menyimpan data di disk. Token login disimpan terenkripsi di cookie browser masing-masing.
 
 Tip: di iPhone, buka di Safari → **Share → Add to Home Screen** supaya bisa dipakai seperti aplikasi.
 
@@ -95,7 +101,7 @@ Tip: di iPhone, buka di Safari → **Share → Add to Home Screen** supaya bisa 
 - **"Akun ini tidak terdaftar"** → email yang dipakai login belum ada di `ALLOWED_EMAILS`.
 - **Muncul peringatan "Google hasn't verified this app"** → normal untuk aplikasi pribadi. Klik **Advanced → Go to ... (unsafe)** lalu lanjut. Istri juga harus melakukan ini sekali.
 - **Harus login ulang tiap 7 hari** → aplikasi di status *Testing* membuat refresh token kedaluwarsa dalam 7 hari. Solusinya: di OAuth consent screen klik **Publish app**.
-- **Data login hilang setelah server restart** (di platform gratis) → token disimpan di `data/users.json`. Di platform yang tidak punya disk permanen, cukup login ulang.
+- **Tiba-tiba diminta login lagi** → terjadi kalau `SESSION_SECRET` diganti, cookie browser dihapus, atau sudah 30 hari. Cukup masuk lagi dengan Google.
 - **Upload video besar gagal** → cek `MAX_UPLOAD_MB`, dan jika di-deploy, cek batas ukuran request dari platform.
 - **Foto HEIC tidak tampil di Android** → iPhone biasanya otomatis mengubah ke JPEG saat memilih dari Photos di Safari. Jika tetap HEIC, file tetap tersimpan dan bisa diunduh.
 
