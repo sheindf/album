@@ -241,9 +241,12 @@ async function startApp() {
   $('app').classList.remove('hidden');
   $('myName').textContent = state.me.name || state.me.email;
   if (state.me.picture) $('avatar').src = state.me.picture;
+  $('manageBtn').classList.toggle('hidden', !isAdmin());
 
   if (!wired) {
     wired = true;
+    $('addMemberForm').addEventListener('submit', addMember);
+    $('shareLinkBtn').addEventListener('click', shareAppLink);
     $('newAlbumBtn').addEventListener('click', createAlbum);
     $('backBtn').addEventListener('click', () => { location.hash = '#/'; });
     $('fileInput').addEventListener('change', (e) => uploadFiles(e.target.files));
@@ -268,7 +271,19 @@ async function route() {
   closeViewer();
   const m = location.hash.match(/^#\/album\/([\w-]+)/);
   if (m) await openAlbum(m[1]);
+  else if (location.hash === '#/akun' && isAdmin()) await showMembers();
   else await showAlbums();
+}
+
+function isAdmin() {
+  return !!(state.me && CFG.ADMIN_EMAIL && state.me.email === CFG.ADMIN_EMAIL.toLowerCase());
+}
+
+// Tampilkan satu halaman, sembunyikan yang lain
+function showView(id) {
+  for (const v of ['albumsView', 'albumView', 'membersView']) {
+    $(v).classList.toggle('hidden', v !== id);
+  }
 }
 
 // =====================================================================
@@ -343,8 +358,7 @@ async function loadAlbums() {
 async function showAlbums() {
   state.album = null;
   document.title = 'Album Keluarga';
-  $('albumView').classList.add('hidden');
-  $('albumsView').classList.remove('hidden');
+  showView('albumsView');
   setLoading(true);
   try {
     await loadAlbums();
@@ -421,8 +435,7 @@ async function createAlbum() {
 // Isi album
 // =====================================================================
 async function openAlbum(albumId) {
-  $('albumsView').classList.add('hidden');
-  $('albumView').classList.remove('hidden');
+  showView('albumView');
 
   let album = albumId === 'root' ? LOOSE_ALBUM : state.albums.find((a) => a.id === albumId);
   if (!album) {
@@ -832,6 +845,161 @@ async function uploadFiles(fileList) {
   }
   if (state.album && state.album.id === album.id) await loadFiles(true);
   setTimeout(() => status.classList.add('hidden'), 8000);
+}
+
+// =====================================================================
+// Kelola akun (khusus admin): anggota = orang yang diberi akses ke folder Drive
+// =====================================================================
+const ROLE_LABEL = {
+  owner: 'Pemilik (admin)',
+  organizer: 'Pengelola',
+  fileOrganizer: 'Pengelola',
+  writer: 'Anggota, bisa upload',
+  commenter: 'Hanya lihat',
+  reader: 'Hanya lihat',
+};
+
+async function showMembers() {
+  document.title = 'Kelola akun · Album Keluarga';
+  showView('membersView');
+  $('memberList').innerHTML = '';
+  setLoading(true);
+  try {
+    renderMembers(await loadMembers());
+  } catch (e) {
+    handleError(e, 'Gagal memuat anggota');
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function loadMembers() {
+  const data = await gjson(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}/permissions?` + q({
+    fields: 'permissions(id, type, role, emailAddress, displayName, photoLink)',
+    pageSize: 100,
+  }));
+  const order = { owner: 0, organizer: 1, fileOrganizer: 1, writer: 2, commenter: 3, reader: 3 };
+  return (data.permissions || [])
+    .filter((p) => p.type === 'user' || p.type === 'group')
+    .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) ||
+      String(a.displayName || a.emailAddress).localeCompare(String(b.displayName || b.emailAddress)));
+}
+
+function renderMembers(members) {
+  const list = $('memberList');
+  list.innerHTML = '';
+  for (const p of members) {
+    const li = document.createElement('li');
+    li.className = 'member';
+
+    const avatar = document.createElement('div');
+    avatar.className = 'member-avatar';
+    if (p.photoLink) {
+      const img = document.createElement('img');
+      img.src = p.photoLink;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      avatar.appendChild(img);
+    } else {
+      avatar.textContent = (p.displayName || p.emailAddress || '?').charAt(0).toUpperCase();
+    }
+    li.appendChild(avatar);
+
+    const info = document.createElement('div');
+    info.className = 'member-info';
+    const name = document.createElement('div');
+    name.className = 'member-name';
+    name.textContent = p.displayName || p.emailAddress;
+    const sub = document.createElement('div');
+    sub.className = 'member-sub';
+    sub.textContent = [p.emailAddress, ROLE_LABEL[p.role] || p.role].filter(Boolean).join(' · ');
+    info.appendChild(name);
+    info.appendChild(sub);
+    li.appendChild(info);
+
+    const isSelf = (p.emailAddress || '').toLowerCase() === state.me.email;
+    if (p.role !== 'owner' && !isSelf) {
+      const rm = document.createElement('button');
+      rm.className = 'ghost small danger-text';
+      rm.textContent = 'Hapus';
+      rm.addEventListener('click', () => removeMember(p));
+      li.appendChild(rm);
+    }
+    list.appendChild(li);
+  }
+  if (!members.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = 'Belum ada anggota.';
+    list.appendChild(li);
+  }
+}
+
+async function addMember(e) {
+  e.preventDefault();
+  const input = $('memberEmail');
+  const email = input.value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    alert('Format email tidak valid.');
+    return;
+  }
+  const btn = e.submitter || $('addMemberForm').querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const existing = await loadMembers();
+    if (existing.some((p) => (p.emailAddress || '').toLowerCase() === email)) {
+      alert(`${email} sudah menjadi anggota.`);
+      return;
+    }
+    await gfetch(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}/permissions?` + q({
+      sendNotificationEmail: 'false',
+      fields: 'id',
+    }), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'user', role: 'writer', emailAddress: email }),
+    });
+    input.value = '';
+    renderMembers(await loadMembers());
+    alert(`${email} berhasil ditambahkan.\nKirim link aplikasi ke dia, lalu minta masuk dengan akun Google tersebut.`);
+  } catch (err) {
+    if (err.needLogin) return handleError(err);
+    const notGoogle = err.status === 400 && /notif|google account|not.*valid/i.test(err.message);
+    alert(notGoogle
+      ? `${email} sepertinya bukan akun Google. Pakai alamat Gmail atau akun Google.`
+      : 'Gagal menambah anggota: ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function removeMember(p) {
+  const who = p.displayName || p.emailAddress;
+  if (!confirm(`Hapus ${who} dari Album Keluarga?\nDia tidak bisa membuka album lagi. Foto yang sudah dia upload tetap ada.`)) return;
+  try {
+    await gfetch(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}/permissions/${encodeURIComponent(p.id)}`, {
+      method: 'DELETE',
+    });
+    renderMembers(await loadMembers());
+  } catch (err) {
+    handleError(err, 'Gagal menghapus anggota');
+  }
+}
+
+async function shareAppLink() {
+  const url = location.origin + location.pathname;
+  const text = 'Album Keluarga: buka link ini lalu masuk dengan akun Google kamu.';
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: 'Album Keluarga', text, url });
+      return;
+    }
+    await navigator.clipboard.writeText(url);
+    alert('Link disalin:\n' + url);
+  } catch (e) {
+    if (e && e.name === 'AbortError') return; // pengguna menutup menu bagikan
+    prompt('Salin link ini:', url);
+  }
 }
 
 boot();

@@ -7,4 +7,7 @@ window.APP_CONFIG = {
 
   // ID folder "Album Keluarga" di Google Drive (bagian setelah /folders/ pada URL)
   FOLDER_ID: '1LW-iVXk9-8t7TWov46hf87f6rEPjUAOC',
+
+  // Akun admin: hanya akun ini yang melihat menu "Kelola akun"
+  ADMIN_EMAIL: 'saifuladzie01@gmail.com',
 };

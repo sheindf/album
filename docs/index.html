@@ -27,6 +27,7 @@
       <div class="me">
         <img id="avatar" alt="" referrerpolicy="no-referrer">
         <span id="myName"></span>
+        <a id="manageBtn" class="ghost small hidden" href="#/akun">👥 Kelola akun</a>
         <button id="logout" class="ghost small">Keluar</button>
       </div>
     </header>
@@ -68,6 +69,27 @@
       <div class="center">
         <button id="loadMore" class="ghost hidden">Muat lebih banyak</button>
       </div>
+    </div>
+
+    <!-- Halaman kelola akun (khusus admin) -->
+    <div id="membersView" class="hidden">
+      <div class="album-header">
+        <a class="ghost small" href="#/">← Semua album</a>
+        <h2>👥 Kelola akun</h2>
+      </div>
+      <div class="panel">
+        <p class="muted small-text">Tambahkan akun Google (Gmail) anggota keluarga. Mereka bisa langsung masuk ke aplikasi, melihat semua album, membuat album, dan upload.</p>
+        <form id="addMemberForm" class="add-member">
+          <input id="memberEmail" type="email" placeholder="contoh: nama@gmail.com" autocomplete="off" autocapitalize="off" required>
+          <button class="btn primary" type="submit">＋ Tambah</button>
+        </form>
+        <div class="share-app">
+          <span class="muted small-text">Setelah ditambahkan, kirim link aplikasi ini ke mereka:</span>
+          <button id="shareLinkBtn" class="btn small" type="button">🔗 Bagikan link aplikasi</button>
+        </div>
+      </div>
+      <h3 class="section-title">Anggota</h3>
+      <ul id="memberList" class="member-list"></ul>
     </div>
 
     <p id="loading" class="muted center hidden">Memuat…</p>
