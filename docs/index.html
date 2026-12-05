@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1f6feb">
-  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Album Keluarga">
   <title>Album Keluarga</title>
   <link rel="stylesheet" href="style.css">
@@ -16,13 +15,15 @@
       <div class="logo">📸</div>
       <h1>Album Keluarga</h1>
       <p>Simpan foto & video perjalanan kita di satu tempat. Masuk dengan akun Google masing-masing.</p>
-      <a class="btn primary big" href="/auth/google">Masuk dengan Google</a>
+      <button id="loginBtn" class="btn primary big">Masuk dengan Google</button>
+      <p id="loginMsg" class="login-msg hidden"></p>
+      <button id="switchAccountBtn" class="ghost small hidden">Pakai akun Google lain</button>
     </div>
   </section>
 
   <section id="app" class="hidden">
     <header class="topbar">
-      <div class="brand">📸 Album Keluarga</div>
+      <a class="brand" href="#/">📸 Album Keluarga</a>
       <div class="me">
         <img id="avatar" alt="" referrerpolicy="no-referrer">
         <span id="myName"></span>
@@ -77,13 +78,17 @@
     <div id="viewerBody" class="viewer-body"></div>
     <div class="viewer-bar">
       <div id="viewerInfo" class="viewer-info"></div>
+      <div id="viewerProgress" class="viewer-info hidden"></div>
       <div class="viewer-actions">
-        <a id="downloadBtn" class="btn">⬇️ Unduh</a>
+        <button id="downloadBtn" class="btn">⬇️ Unduh</button>
+        <a id="openDriveBtn" class="btn" target="_blank" rel="noopener">Buka di Drive</a>
         <button id="deleteBtn" class="danger hidden">🗑️ Hapus</button>
       </div>
     </div>
   </div>
 
+  <script src="config.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async></script>
   <script src="app.js"></script>
 </body>
 </html>
