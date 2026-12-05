@@ -165,6 +165,44 @@ select {
   text-overflow: ellipsis;
 }
 
+/* ---------- Album ---------- */
+.small-text { font-size: 13px; }
+
+.album-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  padding: 0 16px 24px;
+}
+.album-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 14px;
+  background: var(--card);
+  border-radius: var(--radius);
+  border: 1px solid #e5e9ef;
+  color: var(--text);
+  text-decoration: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+.album-card:active { transform: scale(0.98); }
+.album-card.loose { background: #f8fafc; border-style: dashed; }
+.album-icon { font-size: 34px; }
+.album-name { font-weight: 600; font-size: 15px; word-break: break-word; }
+.album-meta { font-size: 12px; color: var(--muted); }
+
+.album-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px 0;
+  flex-wrap: wrap;
+}
+.album-header h2 { margin: 0; font-size: 19px; word-break: break-word; }
+
+#loading { padding: 24px 0; }
+
 /* ---------- Upload status ---------- */
 #loadMore { margin: 0 0 24px; }
 

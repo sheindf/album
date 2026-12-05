@@ -5,7 +5,8 @@ Web app untuk menyimpan foto & video keluarga ke **Google Drive**. Setiap anggot
 ## Fitur
 
 - Login Google per orang (hanya email yang terdaftar di `ALLOWED_EMAILS` yang bisa masuk)
-- Upload banyak foto & video sekaligus (langsung dari galeri HP)
+- **Album per dokumentasi**: buat album (misalnya "Liburan Bali Des 2026") langsung dari HP. Setiap album menjadi subfolder di folder Drive utama.
+- Upload banyak foto & video sekaligus ke album yang dipilih (langsung dari galeri HP)
 - Galeri dengan filter Foto / Video dan filter per pengunggah
 - Putar video dengan bisa di-seek, lihat foto ukuran penuh
 - Unduh file ke HP

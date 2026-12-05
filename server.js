@@ -138,6 +138,9 @@ function wrap(fn) {
       if (String(err && err.message).includes('invalid_grant')) {
         return res.status(401).json({ error: 'Sesi Google kedaluwarsa, silakan masuk lagi', needLogin: true });
       }
+      if (err && err.status) {
+        return res.status(err.status).json({ error: err.message });
+      }
       const status = Number.isInteger(err.code) && err.code >= 400 && err.code < 600 ? err.code : 500;
       res.status(status).json({ error: 'Terjadi kesalahan di server' });
     });
@@ -152,6 +155,31 @@ function guessMime(name, givenMime) {
 
 function safeUnlink(p) {
   fs.unlink(p, () => {});
+}
+
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+// Album = subfolder langsung di dalam folder utama. "root" = file tanpa album.
+// Mengembalikan ID folder Drive yang aman dipakai, atau error kalau bukan album keluarga.
+async function resolveAlbum(drive, albumId) {
+  if (!albumId || albumId === 'root') return FOLDER_ID;
+  let meta;
+  try {
+    meta = await drive.files.get({ fileId: albumId, fields: 'id, mimeType, parents, trashed' });
+  } catch {
+    throw httpError(404, 'Album tidak ditemukan');
+  }
+  const f = meta.data;
+  if (f.trashed || f.mimeType !== FOLDER_MIME || !(f.parents || []).includes(FOLDER_ID)) {
+    throw httpError(404, 'Album tidak ditemukan');
+  }
+  return f.id;
 }
 
 // --- Login Google ---
@@ -207,14 +235,88 @@ app.get('/api/me', requireUser, (req, res) => {
   res.json({ email: req.user.email, name: req.user.name, picture: req.user.picture });
 });
 
+const MEDIA_Q = "(mimeType contains 'image/' or mimeType contains 'video/')";
+
+// Daftar album (subfolder), terbaru di atas
+app.get(
+  '/api/albums',
+  requireUser,
+  wrap(async (req, res) => {
+    const drive = google.drive({ version: 'v3', auth: req.auth });
+    const albums = [];
+    let pageToken;
+    do {
+      const r = await drive.files.list({
+        q: `'${FOLDER_ID}' in parents and trashed = false and mimeType = '${FOLDER_MIME}'`,
+        fields: 'nextPageToken, files(id, name, createdTime, appProperties)',
+        orderBy: 'createdTime desc',
+        pageSize: 200,
+        pageToken,
+      });
+      for (const f of r.data.files || []) {
+        const props = f.appProperties || {};
+        albums.push({
+          id: f.id,
+          name: f.name,
+          createdTime: f.createdTime,
+          createdByName: props.createdByName || props.createdBy || '',
+        });
+      }
+      pageToken = r.data.nextPageToken;
+    } while (pageToken);
+
+    // Cek apakah ada foto/video lama yang belum masuk album mana pun
+    const loose = await drive.files.list({
+      q: `'${FOLDER_ID}' in parents and trashed = false and ${MEDIA_Q}`,
+      fields: 'files(id)',
+      pageSize: 1,
+    });
+
+    res.json({ albums, hasLooseFiles: (loose.data.files || []).length > 0 });
+  })
+);
+
+// Buat album baru
+app.post(
+  '/api/albums',
+  requireUser,
+  express.json({ limit: '10kb' }),
+  wrap(async (req, res) => {
+    const name = String((req.body && req.body.name) || '').trim().replace(/\s+/g, ' ');
+    if (!name) return res.status(400).json({ error: 'Nama album wajib diisi' });
+    if (name.length > 100) return res.status(400).json({ error: 'Nama album maksimal 100 karakter' });
+
+    const drive = google.drive({ version: 'v3', auth: req.auth });
+    const r = await drive.files.create({
+      requestBody: {
+        name,
+        mimeType: FOLDER_MIME,
+        parents: [FOLDER_ID],
+        appProperties: {
+          createdBy: req.user.email,
+          createdByName: String(req.user.name || '').slice(0, 40),
+        },
+      },
+      fields: 'id, name, createdTime',
+    });
+    res.json({
+      id: r.data.id,
+      name: r.data.name,
+      createdTime: r.data.createdTime,
+      createdByName: req.user.name || req.user.email,
+    });
+  })
+);
+
 app.get(
   '/api/files',
   requireUser,
   wrap(async (req, res) => {
     const drive = google.drive({ version: 'v3', auth: req.auth });
+    const parentId = await resolveAlbum(drive, req.query.album);
 
     const r = await drive.files.list({
-      q: `'${FOLDER_ID}' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/')`,
+      q: `'${parentId}' in parents and trashed = false and ${MEDIA_Q}`,
       fields:
         'nextPageToken, files(id, name, mimeType, size, createdTime, appProperties, videoMediaMetadata(durationMillis))',
       orderBy: 'createdTime desc',
@@ -265,6 +367,14 @@ app.post(
     const drive = google.drive({ version: 'v3', auth: req.auth });
     const results = [];
 
+    let parentId;
+    try {
+      parentId = await resolveAlbum(drive, req.query.album);
+    } catch (err) {
+      (req.files || []).forEach((f) => safeUnlink(f.path));
+      throw err;
+    }
+
     for (const f of req.files || []) {
       const mime = guessMime(f.originalname, f.mimetype);
       if (!mime) {
@@ -276,7 +386,7 @@ app.post(
         const r = await drive.files.create({
           requestBody: {
             name: f.originalname,
-            parents: [FOLDER_ID],
+            parents: [parentId],
             // Batas Google: kunci + nilai appProperties maks. 124 byte, jadi nama dipotong
             appProperties: {
               uploadedBy: req.user.email,

@@ -30,27 +30,46 @@
       </div>
     </header>
 
-    <div class="toolbar">
-      <label class="btn primary" for="fileInput">⬆️ Upload</label>
-      <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden>
-      <select id="typeFilter">
-        <option value="all">Semua</option>
-        <option value="image">Foto</option>
-        <option value="video">Video</option>
-      </select>
-      <select id="userFilter">
-        <option value="">Semua pengunggah</option>
-      </select>
+    <!-- Halaman daftar album -->
+    <div id="albumsView" class="hidden">
+      <div class="toolbar">
+        <button id="newAlbumBtn" class="btn primary">＋ Album baru</button>
+        <span class="muted small-text">Buat satu album untuk setiap perjalanan atau acara.</span>
+      </div>
+      <main id="albumGrid" class="album-grid"></main>
+      <p id="albumsEmpty" class="muted center hidden">Belum ada album. Tekan <b>＋ Album baru</b> untuk mulai.</p>
     </div>
 
-    <div id="uploadStatus" class="upload-status hidden"></div>
+    <!-- Halaman isi satu album -->
+    <div id="albumView" class="hidden">
+      <div class="album-header">
+        <button id="backBtn" class="ghost small">← Semua album</button>
+        <h2 id="albumTitle"></h2>
+      </div>
+      <div class="toolbar">
+        <label class="btn primary" for="fileInput">⬆️ Upload ke album ini</label>
+        <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden>
+        <select id="typeFilter">
+          <option value="all">Semua</option>
+          <option value="image">Foto</option>
+          <option value="video">Video</option>
+        </select>
+        <select id="userFilter">
+          <option value="">Semua pengunggah</option>
+        </select>
+      </div>
 
-    <main id="grid" class="grid"></main>
+      <div id="uploadStatus" class="upload-status hidden"></div>
 
-    <p id="empty" class="muted center hidden">Belum ada foto atau video.</p>
-    <div class="center">
-      <button id="loadMore" class="ghost hidden">Muat lebih banyak</button>
+      <main id="grid" class="grid"></main>
+
+      <p id="empty" class="muted center hidden">Album ini masih kosong. Tekan <b>Upload</b> untuk menambah foto atau video.</p>
+      <div class="center">
+        <button id="loadMore" class="ghost hidden">Muat lebih banyak</button>
+      </div>
     </div>
+
+    <p id="loading" class="muted center hidden">Memuat…</p>
   </section>
 
   <div id="viewer" class="viewer hidden">

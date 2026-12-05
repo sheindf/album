@@ -1,15 +1,20 @@
 const $ = (id) => document.getElementById(id);
 
+const LOOSE_ALBUM = { id: 'root', name: 'Tanpa album' };
+
 const state = {
   me: null,
+  albums: [],
+  hasLooseFiles: false,
+  album: null, // album yang sedang dibuka
   files: [],
   nextPageToken: null,
   loading: false,
+  uploading: false,
   filter: { type: 'all', user: '' },
-  current: null,
 };
 
-// ---------- Helper API ----------
+// ---------- Helper ----------
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
   if (res.status === 401) {
@@ -26,9 +31,10 @@ function showLogin() {
   $('login').classList.remove('hidden');
 }
 
-function formatDate(iso) {
+function formatDate(iso, withTime = true) {
   if (!iso) return '';
-  return new Date(iso).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+  const opts = withTime ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' };
+  return new Date(iso).toLocaleString('id-ID', opts);
 }
 
 function formatSize(bytes) {
@@ -40,7 +46,12 @@ function formatSize(bytes) {
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 
-// ---------- Init ----------
+function setLoading(on) {
+  $('loading').classList.toggle('hidden', !on);
+}
+
+// ---------- Init & navigasi ----------
+// URL: #/ = daftar album, #/album/<id> = isi album (tombol Back di HP ikut berfungsi)
 async function init() {
   try {
     state.me = await api('/api/me');
@@ -54,27 +65,141 @@ async function init() {
   $('myName').textContent = state.me.name || state.me.email;
   if (state.me.picture) $('avatar').src = state.me.picture;
 
+  $('newAlbumBtn').addEventListener('click', createAlbum);
+  $('backBtn').addEventListener('click', () => { location.hash = '#/'; });
   $('fileInput').addEventListener('change', (e) => uploadFiles(e.target.files));
-  $('typeFilter').addEventListener('change', (e) => { state.filter.type = e.target.value; renderAll(); });
-  $('userFilter').addEventListener('change', (e) => { state.filter.user = e.target.value; renderAll(); });
+  $('typeFilter').addEventListener('change', (e) => { state.filter.type = e.target.value; renderFiles(); });
+  $('userFilter').addEventListener('change', (e) => { state.filter.user = e.target.value; renderFiles(); });
   $('loadMore').addEventListener('click', () => loadFiles(false));
   $('logout').addEventListener('click', logout);
   $('closeViewer').addEventListener('click', closeViewer);
   $('viewer').addEventListener('click', (e) => { if (e.target.id === 'viewerBody') closeViewer(); });
+  window.addEventListener('hashchange', route);
+  window.addEventListener('beforeunload', (e) => {
+    if (state.uploading) { e.preventDefault(); e.returnValue = ''; }
+  });
 
-  loadFiles(true);
+  route();
+}
+
+async function route() {
+  closeViewer();
+  const m = location.hash.match(/^#\/album\/([\w-]+)/);
+  if (m) {
+    await openAlbum(m[1]);
+  } else {
+    await showAlbums();
+  }
 }
 
 async function logout() {
   await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  location.hash = '';
   location.reload();
 }
 
-// ---------- Memuat daftar ----------
+// ---------- Daftar album ----------
+async function loadAlbums() {
+  const data = await api('/api/albums');
+  state.albums = data.albums;
+  state.hasLooseFiles = data.hasLooseFiles;
+}
+
+async function showAlbums() {
+  state.album = null;
+  $('albumView').classList.add('hidden');
+  $('albumsView').classList.remove('hidden');
+  setLoading(true);
+  try {
+    await loadAlbums();
+    renderAlbums();
+  } catch (e) {
+    if (e.message !== 'Belum login') alert('Gagal memuat album: ' + e.message);
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderAlbums() {
+  const grid = $('albumGrid');
+  grid.innerHTML = '';
+
+  const list = [...state.albums];
+  if (state.hasLooseFiles) list.push({ ...LOOSE_ALBUM, loose: true });
+
+  for (const a of list) {
+    const card = document.createElement('a');
+    card.className = 'album-card' + (a.loose ? ' loose' : '');
+    card.href = `#/album/${encodeURIComponent(a.id)}`;
+
+    const icon = document.createElement('div');
+    icon.className = 'album-icon';
+    icon.textContent = a.loose ? '🗂️' : '📁';
+    card.appendChild(icon);
+
+    const name = document.createElement('div');
+    name.className = 'album-name';
+    name.textContent = a.name;
+    card.appendChild(name);
+
+    const meta = document.createElement('div');
+    meta.className = 'album-meta';
+    meta.textContent = a.loose
+      ? 'Foto lama sebelum ada album'
+      : [formatDate(a.createdTime, false), a.createdByName].filter(Boolean).join(' · ');
+    card.appendChild(meta);
+
+    grid.appendChild(card);
+  }
+
+  $('albumsEmpty').classList.toggle('hidden', list.length > 0);
+}
+
+async function createAlbum() {
+  const name = (prompt('Nama album / dokumentasi?\nContoh: Liburan Bali Des 2026') || '').trim();
+  if (!name) return;
+  try {
+    const album = await api('/api/albums', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    state.albums.unshift(album);
+    location.hash = `#/album/${encodeURIComponent(album.id)}`;
+  } catch (e) {
+    if (e.message !== 'Belum login') alert('Gagal membuat album: ' + e.message);
+  }
+}
+
+// ---------- Isi album ----------
+async function openAlbum(albumId) {
+  $('albumsView').classList.add('hidden');
+  $('albumView').classList.remove('hidden');
+
+  let album = albumId === 'root' ? LOOSE_ALBUM : state.albums.find((a) => a.id === albumId);
+  if (!album) {
+    try {
+      await loadAlbums();
+    } catch { /* ditangani di loadFiles */ }
+    album = state.albums.find((a) => a.id === albumId) || { id: albumId, name: 'Album' };
+  }
+
+  state.album = album;
+  state.filter = { type: 'all', user: '' };
+  $('typeFilter').value = 'all';
+  $('albumTitle').textContent = album.name;
+  document.title = `${album.name} · Album Keluarga`;
+  $('grid').innerHTML = '';
+  state.loading = false; // permintaan album sebelumnya diabaikan lewat cek albumId
+  await loadFiles(true);
+}
+
 async function loadFiles(reset) {
-  if (state.loading) return;
+  if (state.loading || !state.album) return;
+  const albumId = state.album.id;
   state.loading = true;
   $('loadMore').disabled = true;
+  setLoading(true);
 
   if (reset) {
     state.files = [];
@@ -82,18 +207,24 @@ async function loadFiles(reset) {
   }
 
   try {
-    const qs = state.nextPageToken ? `?pageToken=${encodeURIComponent(state.nextPageToken)}` : '';
-    const data = await api('/api/files' + qs);
+    const params = new URLSearchParams({ album: albumId });
+    if (state.nextPageToken) params.set('pageToken', state.nextPageToken);
+    const data = await api('/api/files?' + params);
+    if (!state.album || state.album.id !== albumId) return; // pengguna sudah pindah album
     state.files.push(...data.files);
     state.nextPageToken = data.nextPageToken;
-    refreshUserFilter();
-    renderAll();
   } catch (e) {
-    if (e.message !== 'Belum login') alert('Gagal memuat: ' + e.message);
+    if (e.message !== 'Belum login') {
+      alert('Gagal memuat: ' + e.message);
+      if (/tidak ditemukan/i.test(e.message)) location.hash = '#/';
+    }
   } finally {
     state.loading = false;
+    setLoading(false);
     $('loadMore').disabled = false;
     $('loadMore').classList.toggle('hidden', !state.nextPageToken);
+    refreshUserFilter();
+    renderFiles();
   }
 }
 
@@ -111,10 +242,11 @@ function refreshUserFilter() {
     opt.textContent = name;
     select.appendChild(opt);
   }
-  select.value = current;
+  select.value = people.has(current) ? current : '';
+  state.filter.user = select.value;
 }
 
-function renderAll() {
+function renderFiles() {
   const grid = $('grid');
   grid.innerHTML = '';
 
@@ -149,7 +281,7 @@ function renderAll() {
 
     const cap = document.createElement('span');
     cap.className = 'caption';
-    cap.textContent = `${f.uploadedByName || ''}`;
+    cap.textContent = f.uploadedByName || '';
     tile.appendChild(cap);
 
     grid.appendChild(tile);
@@ -160,7 +292,6 @@ function renderAll() {
 
 // ---------- Viewer ----------
 function openViewer(f) {
-  state.current = f;
   const body = $('viewerBody');
   body.innerHTML = '';
   const src = `/api/files/${encodeURIComponent(f.id)}/content`;
@@ -192,7 +323,6 @@ function closeViewer() {
   if (v) v.pause();
   $('viewerBody').innerHTML = '';
   $('viewer').classList.add('hidden');
-  state.current = null;
 }
 
 async function deleteFile(f) {
@@ -202,20 +332,20 @@ async function deleteFile(f) {
     state.files = state.files.filter((x) => x.id !== f.id);
     closeViewer();
     refreshUserFilter();
-    renderAll();
+    renderFiles();
   } catch (e) {
     alert(e.message);
   }
 }
 
 // ---------- Upload ----------
-function uploadOne(file, onProgress) {
+function uploadOne(file, albumId, onProgress) {
   return new Promise((resolve, reject) => {
     const fd = new FormData();
     fd.append('files', file, file.name);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload');
+    xhr.open('POST', `/api/upload?album=${encodeURIComponent(albumId)}`);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
     };
@@ -234,12 +364,14 @@ function uploadOne(file, onProgress) {
 
 async function uploadFiles(fileList) {
   const files = [...fileList];
-  if (!files.length) return;
+  if (!files.length || !state.album) return;
 
+  const album = state.album;
   const status = $('uploadStatus');
   status.classList.remove('hidden');
   const setStatus = (t) => { status.textContent = t; };
 
+  state.uploading = true;
   let ok = 0;
   const failed = [];
 
@@ -247,8 +379,10 @@ async function uploadFiles(fileList) {
     const f = files[i];
     const label = `(${i + 1}/${files.length}) ${f.name}`;
     try {
-      await uploadOne(f, (pct) => {
-        setStatus(pct < 100 ? `${label} — ${pct}%` : `${label} — menyimpan ke Drive...`);
+      await uploadOne(f, album.id, (pct) => {
+        setStatus(pct < 100
+          ? `Upload ke "${album.name}" ${label} — ${pct}%`
+          : `Upload ke "${album.name}" ${label} — menyimpan ke Drive...`);
       });
       ok++;
     } catch (e) {
@@ -256,11 +390,12 @@ async function uploadFiles(fileList) {
     }
   }
 
-  setStatus(`Selesai: ${ok} berhasil${failed.length ? `, ${failed.length} gagal` : ''}. Jangan tutup halaman saat upload.`);
+  state.uploading = false;
+  setStatus(`Selesai: ${ok} berhasil${failed.length ? `, ${failed.length} gagal` : ''} di "${album.name}".`);
   if (failed.length) alert(failed.join('\n'));
 
   $('fileInput').value = '';
-  await loadFiles(true);
+  if (state.album && state.album.id === album.id) await loadFiles(true);
   setTimeout(() => status.classList.add('hidden'), 6000);
 }
 
