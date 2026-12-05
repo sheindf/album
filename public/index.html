@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f6feb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Album Keluarga">
+  <title>Album Keluarga</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <section id="login" class="hidden">
+    <div class="login-card">
+      <div class="logo">📸</div>
+      <h1>Album Keluarga</h1>
+      <p>Simpan foto & video perjalanan kita di satu tempat. Masuk dengan akun Google masing-masing.</p>
+      <a class="btn primary big" href="/auth/google">Masuk dengan Google</a>
+    </div>
+  </section>
+
+  <section id="app" class="hidden">
+    <header class="topbar">
+      <div class="brand">📸 Album Keluarga</div>
+      <div class="me">
+        <img id="avatar" alt="" referrerpolicy="no-referrer">
+        <span id="myName"></span>
+        <button id="logout" class="ghost small">Keluar</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <label class="btn primary" for="fileInput">⬆️ Upload</label>
+      <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden>
+      <select id="typeFilter">
+        <option value="all">Semua</option>
+        <option value="image">Foto</option>
+        <option value="video">Video</option>
+      </select>
+      <select id="userFilter">
+        <option value="">Semua pengunggah</option>
+      </select>
+    </div>
+
+    <div id="uploadStatus" class="upload-status hidden"></div>
+
+    <main id="grid" class="grid"></main>
+
+    <p id="empty" class="muted center hidden">Belum ada foto atau video.</p>
+    <div class="center">
+      <button id="loadMore" class="ghost hidden">Muat lebih banyak</button>
+    </div>
+  </section>
+
+  <div id="viewer" class="viewer hidden">
+    <button id="closeViewer" class="viewer-close" aria-label="Tutup">✕</button>
+    <div id="viewerBody" class="viewer-body"></div>
+    <div class="viewer-bar">
+      <div id="viewerInfo" class="viewer-info"></div>
+      <div class="viewer-actions">
+        <a id="downloadBtn" class="btn">⬇️ Unduh</a>
+        <button id="deleteBtn" class="danger hidden">🗑️ Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
