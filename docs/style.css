@@ -379,3 +379,15 @@ a.ghost { text-decoration: none; display: inline-block; }
 .grid.list .tile .info { display: flex; flex-direction: column; justify-content: center; gap: 2px; height: 100%; padding: 0 10px 0 92px; font-size: 12px; color: #6b7785; min-width: 0; }
 .grid.list .tile .info > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grid.list .tile .info b { font-size: 14px; color: #1b2330; }
+
+/* Mode pilih banyak */
+.selecting { padding-bottom: 150px; }
+.select-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: #fff; border-top: 1px solid #e3e8ee; box-shadow: 0 -4px 16px rgba(0,0,0,.08); padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+.select-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.select-head b { flex: 1; }
+.select-actions { display: flex; gap: 8px; }
+.select-actions button { flex: 1; }
+.select-actions button:disabled { opacity: .5; }
+.selecting .tile::after { content: ''; position: absolute; top: 6px; left: 6px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 0 3px rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 15px; font-weight: 700; }
+.selecting .tile.selected::after { content: '✓'; background: #1f6feb; }
+.selecting .tile.selected { outline: 3px solid #1f6feb; outline-offset: -3px; }

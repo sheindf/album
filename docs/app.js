@@ -33,6 +33,8 @@ const state = {
   viewerUrl: null,
   viewing: null,
   thumbs: new Map(),
+  selected: null, // Set berisi id file saat mode pilih aktif
+  busy: false, // unduh/hapus massal sedang berjalan
 };
 
 // =====================================================================
@@ -184,11 +186,16 @@ async function startApp() {
       applyView();
     });
     applyView();
+    $('selectBtn').addEventListener('click', () => setSelectMode(!state.selected));
+    $('selectCancel').addEventListener('click', () => setSelectMode(false));
+    $('selectAll').addEventListener('click', toggleSelectAll);
+    $('bulkDownload').addEventListener('click', bulkDownload);
+    $('bulkDelete').addEventListener('click', bulkDelete);
     $('closeViewer').addEventListener('click', closeViewer);
     $('viewer').addEventListener('click', (e) => { if (e.target.id === 'viewerBody') closeViewer(); });
     window.addEventListener('hashchange', route);
     window.addEventListener('beforeunload', (e) => {
-      if (state.uploading) { e.preventDefault(); e.returnValue = ''; }
+      if (state.uploading || state.busy) { e.preventDefault(); e.returnValue = ''; }
     });
   }
 
@@ -213,6 +220,7 @@ function isAdmin() {
 async function route() {
   if ($('app').classList.contains('hidden')) return;
   closeViewer();
+  setSelectMode(false);
   const m = location.hash.match(/^#\/album\/([\w-]+)/);
   if (m) await openAlbum(m[1]);
   else if (location.hash === '#/akun' && isAdmin()) await showMembers();
@@ -458,20 +466,34 @@ function applyView() {
   $('viewBtn').textContent = isListView() ? '▦ Kotak' : '☰ List';
 }
 
-function renderFiles() {
-  const grid = $('grid');
-  grid.innerHTML = '';
-  const items = state.files.filter((f) =>
+function visibleFiles() {
+  return state.files.filter((f) =>
     (state.filter.type === 'all' || (state.filter.type === 'video') === f.isVideo) &&
     (!state.filter.user || f.uploadedBy === state.filter.user)
   );
+}
+
+function renderFiles() {
+  const grid = $('grid');
+  grid.innerHTML = '';
+  const items = visibleFiles();
+  // Yang tersembunyi oleh filter tidak boleh ikut terhapus/terunduh
+  if (state.selected) {
+    const shown = new Set(items.map((f) => f.id));
+    for (const id of state.selected) if (!shown.has(id)) state.selected.delete(id);
+  }
 
   for (const f of items) {
     const tile = document.createElement('button');
     tile.className = 'tile';
     tile.title = f.name;
     tile.dataset.id = f.id;
-    tile.addEventListener('click', () => openViewer(f));
+    tile.addEventListener('click', () => {
+      if (!state.selected) return openViewer(f);
+      if (state.busy) return;
+      if (!state.selected.delete(f.id)) state.selected.add(f.id);
+      updateSelection();
+    });
 
     const ph = document.createElement('div');
     ph.className = 'vid-placeholder';
@@ -512,7 +534,115 @@ function renderFiles() {
     grid.appendChild(tile);
   }
   $('empty').classList.toggle('hidden', items.length > 0 || state.loading);
+  updateSelection();
   loadThumbs();
+}
+
+// =====================================================================
+// Pilih banyak: unduh & hapus massal
+// =====================================================================
+function setSelectMode(on) {
+  if (state.busy && on === false && state.album) return;
+  state.selected = on ? new Set() : null;
+  updateSelection();
+}
+
+function canDelete(f) {
+  return isAdmin() || f.uploadedBy === state.me.username;
+}
+
+function selectedFiles() {
+  return visibleFiles().filter((f) => state.selected && state.selected.has(f.id));
+}
+
+function updateSelection() {
+  const on = !!state.selected;
+  $('selectBar').classList.toggle('hidden', !on);
+  $('albumView').classList.toggle('selecting', on);
+  $('selectBtn').textContent = on ? '✕ Batal pilih' : '☑ Pilih';
+  for (const tile of $('grid').children) {
+    const picked = on && state.selected.has(tile.dataset.id);
+    tile.classList.toggle('selected', picked);
+    tile.setAttribute('aria-pressed', String(picked));
+  }
+  if (!on) return;
+  const n = state.selected.size;
+  const total = visibleFiles().length;
+  $('selectCount').textContent = `${n} dipilih`;
+  $('selectAll').textContent = n && n === total ? 'Kosongkan' : 'Pilih semua';
+  $('selectAll').disabled = $('selectCancel').disabled = state.busy;
+  $('bulkDownload').disabled = $('bulkDelete').disabled = state.busy || !n;
+}
+
+function toggleSelectAll() {
+  const items = visibleFiles();
+  const all = items.length && state.selected.size === items.length;
+  state.selected = new Set(all ? [] : items.map((f) => f.id));
+  updateSelection();
+}
+
+// Jalankan satu per satu; kembalikan daftar yang gagal
+async function runBulk(files, label, work) {
+  const status = $('uploadStatus');
+  status.classList.remove('hidden');
+  state.busy = true;
+  updateSelection();
+  if (window.AndroidApp) AndroidApp.keepAwake(true);
+  const done = [];
+  const failed = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    try {
+      await work(f, (extra) => { status.textContent = `${label} (${i + 1}/${files.length}) ${f.name}${extra}`; });
+      done.push(f);
+    } catch (e) {
+      if (e.needLogin) { handleError(e); break; }
+      failed.push(`${f.name}: ${e.message}`);
+    }
+  }
+  if (window.AndroidApp) AndroidApp.keepAwake(false);
+  state.busy = false;
+  return { done, failed };
+}
+
+function finishBulk(text, failed) {
+  const status = $('uploadStatus');
+  status.textContent = text;
+  setTimeout(() => status.classList.add('hidden'), 8000);
+  if (failed.length) alert(failed.join('\n'));
+}
+
+async function bulkDownload() {
+  const files = selectedFiles();
+  if (!files.length || state.busy) return;
+  const { done, failed } = await runBulk(files, 'Mengunduh', async (f, show) => {
+    show('');
+    await saveFile(await fetchBlob(f, (pct) => show(` — ${pct}%`)), f.name);
+    if (!window.AndroidApp) await sleep(800); // jeda agar browser tidak membuang unduhan
+  });
+  setSelectMode(false);
+  const where = window.AndroidApp ? ' di Download/Album Keluarga' : '';
+  finishBulk(`Selesai: ${done.length} file diunduh${where}${failed.length ? `, ${failed.length} gagal` : ''}.`, failed);
+}
+
+async function bulkDelete() {
+  const picked = selectedFiles();
+  const files = picked.filter(canDelete);
+  if (state.busy || !picked.length) return;
+  if (!files.length) { alert('Kamu hanya bisa menghapus file yang kamu upload sendiri.'); return; }
+  const skipped = picked.length - files.length;
+  const note = skipped ? `\n${skipped} file milik orang lain tidak ikut dihapus.` : '';
+  if (!confirm(`Hapus ${files.length} foto/video?${note}\nFile akan masuk ke Sampah Google Drive admin.`)) return;
+  const { done, failed } = await runBulk(files, 'Menghapus', async (f, show) => {
+    show('');
+    await api('deleteFile', { id: f.id });
+  });
+  const gone = new Set(done.map((f) => f.id));
+  state.files = state.files.filter((f) => !gone.has(f.id));
+  setSelectMode(false);
+  refreshUserFilter();
+  renderFiles();
+  finishBulk(`Selesai: ${done.length} file dihapus${failed.length ? `, ${failed.length} gagal` : ''}.`, failed);
 }
 
 // Thumbnail diambil lewat server (file di Drive tetap privat), per kelompok
@@ -698,26 +828,26 @@ async function downloadFile(current) {
   btn.disabled = true;
   try {
     const blob = await getBlob(current, (pct) => setViewerProgress(`Mengunduh… ${pct}%`));
-    if (window.AndroidApp) { // di dalam APK Android
-      await saveWithAndroidApp(blob, current.file.name);
-      setViewerProgress('Tersimpan di folder Download/Album Keluarga.');
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = current.file.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    setViewerProgress('Selesai diunduh.');
+    await saveFile(blob, current.file.name);
+    setViewerProgress(window.AndroidApp ? 'Tersimpan di folder Download/Album Keluarga.' : 'Selesai diunduh.');
   } catch (e) {
     setViewerProgress('');
     handleError(e, 'Gagal mengunduh');
   } finally {
     btn.disabled = false;
   }
+}
+
+async function saveFile(blob, name) {
+  if (window.AndroidApp) return saveWithAndroidApp(blob, name); // di dalam APK Android
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 async function saveWithAndroidApp(blob, name) {

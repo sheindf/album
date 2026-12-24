@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#1f6feb">
   <meta name="apple-mobile-web-app-title" content="Album Keluarga">
   <title>Album Keluarga</title>
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 
@@ -67,11 +67,24 @@
           <option value="">Semua pengunggah</option>
         </select>
         <button id="viewBtn" class="ghost" type="button">☰ List</button>
+        <button id="selectBtn" class="ghost" type="button">☑ Pilih</button>
       </div>
 
       <div id="uploadStatus" class="upload-status hidden"></div>
 
       <main id="grid" class="grid"></main>
+
+      <div id="selectBar" class="select-bar hidden">
+        <div class="select-head">
+          <b id="selectCount"></b>
+          <button id="selectAll" class="ghost small" type="button">Pilih semua</button>
+          <button id="selectCancel" class="ghost small" type="button">Batal</button>
+        </div>
+        <div class="select-actions">
+          <button id="bulkDownload" class="btn primary" type="button">⬇️ Unduh</button>
+          <button id="bulkDelete" class="danger" type="button">🗑️ Hapus</button>
+        </div>
+      </div>
 
       <p id="empty" class="muted center hidden">Album ini masih kosong. Tekan <b>Upload</b> untuk menambah foto atau video.</p>
       <div class="center">
@@ -134,6 +147,6 @@
   </div>
 
   <script src="config.js"></script>
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
