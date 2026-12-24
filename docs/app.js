@@ -5,6 +5,7 @@
 const CFG = window.APP_CONFIG || {};
 const SESSION_KEY = 'albumKeluarga.session';
 const VIEW_KEY = 'albumKeluarga.view';
+const GROUP_KEY = 'albumKeluarga.group';
 const CHUNK = 4 * 1024 * 1024; // kelipatan 256 KB (syarat upload Google Drive)
 const THUMB_BATCH = 24;
 
@@ -186,6 +187,8 @@ async function startApp() {
       applyView();
     });
     applyView();
+    $('groupSelect').value = groupMode();
+    $('groupSelect').addEventListener('change', (e) => { localStorage.setItem(GROUP_KEY, e.target.value); renderFiles(); });
     $('selectBtn').addEventListener('click', () => setSelectMode(!state.selected));
     $('selectCancel').addEventListener('click', () => setSelectMode(false));
     $('selectAll').addEventListener('click', toggleSelectAll);
@@ -473,6 +476,55 @@ function visibleFiles() {
   );
 }
 
+const groupMode = () => localStorage.getItem(GROUP_KEY) || 'day';
+
+// Tanggal foto diambil dari nama file kamera (mis. 20261224_172731.jpg), kalau tidak ada pakai tanggal upload
+function takenDate(f) {
+  const m = String(f.name).match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})(?:[_-](\d{2})(\d{2})(\d{2}))?(?!\d)/);
+  if (m) {
+    const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x || 0));
+    const date = new Date(y, mo - 1, d, h, mi, s);
+    if (date.getMonth() === mo - 1 && date.getDate() === d && date <= new Date(Date.now() + 86400000)) return date;
+  }
+  return new Date(f.createdTime || 0);
+}
+
+function groupInfo(date, mode) {
+  const y = date.getFullYear();
+  const mo = date.getMonth();
+  const d = date.getDate();
+  if (mode === 'year') return { key: `${y}`, label: `${y}` };
+  if (mode === 'month') return { key: `${y}-${mo}`, label: date.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }) };
+  const now = new Date();
+  const daysAgo = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(y, mo, d)) / 86400000);
+  const label = daysAgo === 0 ? 'Hari ini' : daysAgo === 1 ? 'Kemarin'
+    : date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', ...(y === now.getFullYear() ? {} : { year: 'numeric' }) });
+  return { key: `${y}-${mo}-${d}`, label };
+}
+
+// Judul kelompok; diketuk = centang / lepas semua file di kelompok itu
+function groupHeader(label, ids) {
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'group-head';
+  head.ids = ids;
+  const check = document.createElement('span');
+  check.className = 'group-check';
+  const name = document.createElement('b');
+  name.textContent = label;
+  const count = document.createElement('span');
+  count.textContent = `${ids.length} file`;
+  head.append(check, name, count);
+  head.addEventListener('click', () => {
+    if (state.busy) return;
+    if (!state.selected) state.selected = new Set();
+    const all = ids.every((id) => state.selected.has(id));
+    for (const id of ids) state.selected[all ? 'delete' : 'add'](id);
+    updateSelection();
+  });
+  return head;
+}
+
 function renderFiles() {
   const grid = $('grid');
   grid.innerHTML = '';
@@ -483,7 +535,21 @@ function renderFiles() {
     for (const id of state.selected) if (!shown.has(id)) state.selected.delete(id);
   }
 
-  for (const f of items) {
+  const mode = groupMode();
+  const sorted = items.map((f) => ({ f, date: takenDate(f) })).sort((a, b) => b.date - a.date);
+  const groups = new Map();
+  for (const { f, date } of sorted) {
+    const { key, label } = groupInfo(date, mode);
+    if (!groups.has(key)) groups.set(key, { label, entries: [] });
+    groups.get(key).entries.push({ f, date });
+  }
+  const rows = [];
+  for (const g of groups.values()) {
+    rows.push({ head: groupHeader(g.label, g.entries.map((e) => e.f.id)) }, ...g.entries);
+  }
+
+  for (const { head, f, date } of rows) {
+    if (head) { grid.appendChild(head); continue; }
     const tile = document.createElement('button');
     tile.className = 'tile';
     tile.title = f.name;
@@ -527,7 +593,7 @@ function renderFiles() {
     const sub = document.createElement('span');
     sub.textContent = [f.isVideo ? '🎬 Video' : 'Foto', formatSize(f.size), f.uploadedByName].filter(Boolean).join(' · ');
     const when = document.createElement('span');
-    when.textContent = formatDate(f.createdTime);
+    when.textContent = formatDate(date.toISOString());
     info.append(title, sub, when);
     tile.appendChild(info);
 
@@ -560,7 +626,13 @@ function updateSelection() {
   $('selectBar').classList.toggle('hidden', !on);
   $('albumView').classList.toggle('selecting', on);
   $('selectBtn').textContent = on ? '✕ Batal pilih' : '☑ Pilih';
-  for (const tile of $('grid').children) {
+  for (const head of $('grid').querySelectorAll('.group-head')) {
+    const all = on && head.ids.every((id) => state.selected.has(id));
+    head.classList.toggle('selected', all);
+    head.querySelector('.group-check').textContent = all ? '✓' : '';
+    head.setAttribute('aria-pressed', String(all));
+  }
+  for (const tile of $('grid').querySelectorAll('.tile')) {
     const picked = on && state.selected.has(tile.dataset.id);
     tile.classList.toggle('selected', picked);
     tile.setAttribute('aria-pressed', String(picked));

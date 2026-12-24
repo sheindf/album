@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#1f6feb">
   <meta name="apple-mobile-web-app-title" content="Album Keluarga">
   <title>Album Keluarga</title>
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 
@@ -65,6 +65,11 @@
         </select>
         <select id="userFilter">
           <option value="">Semua pengunggah</option>
+        </select>
+        <select id="groupSelect" aria-label="Kelompokkan">
+          <option value="day">Per tanggal</option>
+          <option value="month">Per bulan</option>
+          <option value="year">Per tahun</option>
         </select>
         <button id="viewBtn" class="ghost" type="button">☰ List</button>
         <button id="selectBtn" class="ghost" type="button">☑ Pilih</button>
@@ -147,6 +152,6 @@
   </div>
 
   <script src="config.js"></script>
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

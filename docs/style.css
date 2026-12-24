@@ -391,3 +391,10 @@ a.ghost { text-decoration: none; display: inline-block; }
 .selecting .tile::after { content: ''; position: absolute; top: 6px; left: 6px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 0 3px rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 15px; font-weight: 700; }
 .selecting .tile.selected::after { content: '✓'; background: #1f6feb; }
 .selecting .tile.selected { outline: 3px solid #1f6feb; outline-offset: -3px; }
+
+/* Judul kelompok tanggal / bulan / tahun */
+.group-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; border: none; background: none; padding: 12px 4px 4px; font-family: inherit; text-align: left; cursor: pointer; color: #1b2330; }
+.group-head b { font-size: 16px; }
+.group-head > span:last-child { font-size: 12px; color: #6b7785; }
+.group-check { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #aab4c0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; font-weight: 700; }
+.group-head.selected .group-check { background: #1f6feb; border-color: #1f6feb; }
