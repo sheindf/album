@@ -493,7 +493,7 @@ function renderFiles() {
 // Thumbnail diambil lewat server (file di Drive tetap privat), per kelompok
 let thumbsBusy = false;
 const thumbTries = new Map(); // supaya yang gagal dicoba lagi, tapi tidak tanpa henti
-const MAX_THUMB_TRIES = 3;
+const MAX_THUMB_TRIES = 10; // total jeda ±1,5 menit
 
 // Setelah upload, Drive butuh beberapa detik untuk membuat thumbnail: cek ulang berkala
 let thumbTimer = null;
@@ -537,7 +537,7 @@ async function loadThumbs() {
         if (src) state.thumbs.set(f.id, src);
         else thumbTries.set(f.id, (thumbTries.get(f.id) || 0) + 1);
       }
-      if (need.some((f) => !state.thumbs.has(f.id))) await sleep(1500);
+      if (need.every((f) => !state.thumbs.has(f.id))) await sleep(Math.min(15000, 2000 * (thumbTries.get(need[0].id) || 1)));
       if (!state.album || state.album.id !== albumId) continue;
       for (const f of need) {
         const src = state.thumbs.get(f.id);
