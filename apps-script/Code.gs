@@ -391,11 +391,18 @@ function deleteAlbum_(req, user) {
   return {};
 }
 
+// Waktu pengambilan foto dari data kamera (EXIF): "2026:12:22 16:27:16" -> "2026-12-22T16:27:16"
+function takenAt_(f) {
+  var t = (f.imageMediaMetadata && f.imageMediaMetadata.time) || '';
+  var m = String(t).match(/^(\d{4})[:-](\d{2})[:-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  return m && m[1] > '1990' ? m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] : '';
+}
+
 function listFiles_(req) {
   var parent = albumParent_(String(req.albumId || ''));
   var data = driveJson_('get', DRIVE + '/files?' + qs_({
     q: "'" + parent + "' in parents and trashed = false and " + MEDIA_Q,
-    fields: 'nextPageToken, files(id, name, mimeType, size, createdTime, appProperties, thumbnailLink)',
+    fields: 'nextPageToken, files(id, name, mimeType, size, createdTime, appProperties, thumbnailLink, imageMediaMetadata(time))',
     orderBy: 'createdTime desc',
     pageSize: 60,
     pageToken: req.pageToken || undefined,
@@ -409,6 +416,7 @@ function listFiles_(req) {
       id: f.id, name: f.name, mimeType: f.mimeType, size: Number(f.size || 0), createdTime: f.createdTime,
       uploadedBy: p.uploadedBy || '', uploadedByName: p.uploadedByName || p.uploadedBy || '',
       hasThumb: !!f.thumbnailLink,
+      takenAt: takenAt_(f),
     };
   });
   if (Object.keys(links).length) cache.putAll(links, 3 * 3600);

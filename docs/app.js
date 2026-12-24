@@ -478,8 +478,9 @@ function visibleFiles() {
 
 const groupMode = () => localStorage.getItem(GROUP_KEY) || 'day';
 
-// Tanggal foto diambil dari nama file kamera (mis. 20261224_172731.jpg), kalau tidak ada pakai tanggal upload
+// Urutan sumber tanggal: data kamera di dalam foto, nama file (mis. 20261224_172731.jpg), lalu tanggal upload
 function takenDate(f) {
+  if (f.takenAt) return new Date(f.takenAt); // tanpa zona = waktu setempat kamera
   const m = String(f.name).match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})(?:[_-](\d{2})(\d{2})(\d{2}))?(?!\d)/);
   if (m) {
     const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x || 0));
@@ -732,9 +733,12 @@ function waitForNewThumbs(albumId, attempt = 1) {
     try {
       const data = await api('listFiles', { albumId });
       if (!state.album || state.album.id !== albumId) return;
-      const ready = new Set((data.files || []).filter((f) => f.hasThumb).map((f) => f.id));
+      const ready = new Map((data.files || []).filter((f) => f.hasThumb).map((f) => [f.id, f]));
       let changed = false;
-      for (const f of state.files) if (!f.hasThumb && ready.has(f.id)) { f.hasThumb = true; changed = true; }
+      for (const f of state.files) {
+        const fresh = ready.get(f.id);
+        if (!f.hasThumb && fresh) { f.hasThumb = true; f.takenAt = fresh.takenAt; changed = true; }
+      }
       if (changed) renderFiles();
     } catch (e) {
       if (e.needLogin) return handleError(e);
