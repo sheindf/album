@@ -120,7 +120,7 @@ async function doLogin(e) {
     showLogin(err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Masuk';
+    btn.textContent = 'Lanjut sebagai Anwar Family';
   }
 }
 
