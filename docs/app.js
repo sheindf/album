@@ -642,6 +642,11 @@ async function downloadFile(current) {
   btn.disabled = true;
   try {
     const blob = await getBlob(current, (pct) => setViewerProgress(`Mengunduh… ${pct}%`));
+    if (window.AndroidApp) { // di dalam APK Android
+      await saveWithAndroidApp(blob, current.file.name);
+      setViewerProgress('Tersimpan di folder Download/Album Keluarga.');
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -657,6 +662,16 @@ async function downloadFile(current) {
   } finally {
     btn.disabled = false;
   }
+}
+
+async function saveWithAndroidApp(blob, name) {
+  const fail = () => new Error('Gagal menyimpan ke HP');
+  if (!AndroidApp.beginSave(name, blob.type || '')) throw fail();
+  const size = 512 * 1024;
+  for (let offset = 0; offset < blob.size; offset += size) {
+    if (!AndroidApp.writeChunk(await blobToBase64(blob.slice(offset, offset + size)))) throw fail();
+  }
+  if (!AndroidApp.endSave()) throw fail();
 }
 
 function closeViewer() {
@@ -710,6 +725,7 @@ async function uploadFiles(fileList) {
   const setStatus = (t) => { status.textContent = t; };
 
   state.uploading = true;
+  if (window.AndroidApp) AndroidApp.keepAwake(true);
   let ok = 0;
   const failed = [];
 
@@ -730,6 +746,7 @@ async function uploadFiles(fileList) {
   }
 
   state.uploading = false;
+  if (window.AndroidApp) AndroidApp.keepAwake(false);
   setStatus(`Selesai: ${ok} berhasil${failed.length ? `, ${failed.length} gagal` : ''} di "${album.name}".`);
   if (failed.length) alert(failed.join('\n'));
   $('fileInput').value = '';
