@@ -4,6 +4,7 @@
 
 const CFG = window.APP_CONFIG || {};
 const SESSION_KEY = 'albumKeluarga.session';
+const VIEW_KEY = 'albumKeluarga.view';
 const CHUNK = 4 * 1024 * 1024; // kelipatan 256 KB (syarat upload Google Drive)
 const THUMB_BATCH = 24;
 
@@ -178,6 +179,11 @@ async function startApp() {
     $('userFilter').addEventListener('change', (e) => { state.filter.user = e.target.value; renderFiles(); });
     $('loadMore').addEventListener('click', () => loadFiles(false));
     $('logout').addEventListener('click', logout);
+    $('viewBtn').addEventListener('click', () => {
+      localStorage.setItem(VIEW_KEY, isListView() ? 'grid' : 'list');
+      applyView();
+    });
+    applyView();
     $('closeViewer').addEventListener('click', closeViewer);
     $('viewer').addEventListener('click', (e) => { if (e.target.id === 'viewerBody') closeViewer(); });
     window.addEventListener('hashchange', route);
@@ -445,6 +451,13 @@ function refreshUserFilter() {
   state.filter.user = select.value;
 }
 
+const isListView = () => localStorage.getItem(VIEW_KEY) === 'list';
+
+function applyView() {
+  $('grid').classList.toggle('list', isListView());
+  $('viewBtn').textContent = isListView() ? '▦ Kotak' : '☰ List';
+}
+
 function renderFiles() {
   const grid = $('grid');
   grid.innerHTML = '';
@@ -483,6 +496,18 @@ function renderFiles() {
     cap.className = 'caption';
     cap.textContent = f.uploadedByName || '';
     tile.appendChild(cap);
+
+    // Keterangan untuk tampilan list
+    const info = document.createElement('span');
+    info.className = 'info';
+    const title = document.createElement('b');
+    title.textContent = f.name;
+    const sub = document.createElement('span');
+    sub.textContent = [f.isVideo ? '🎬 Video' : 'Foto', formatSize(f.size), f.uploadedByName].filter(Boolean).join(' · ');
+    const when = document.createElement('span');
+    when.textContent = formatDate(f.createdTime);
+    info.append(title, sub, when);
+    tile.appendChild(info);
 
     grid.appendChild(tile);
   }
