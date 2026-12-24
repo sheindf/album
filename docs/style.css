@@ -357,3 +357,13 @@ a.ghost { text-decoration: none; display: inline-block; }
 .modal-card h3 { margin: 0; }
 .modal-card input { font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid #d0d7de; border-radius: 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+/* Login & form username/password */
+.field { font: inherit; font-size: 16px; padding: 11px 14px; border: 1px solid #d0d7de; border-radius: 12px; width: 100%; box-sizing: border-box; background: #fff; }
+.login-card .field { margin-bottom: 10px; }
+.login-card .btn.big { width: 100%; margin-top: 4px; }
+.avatar-letter { width: 30px; height: 30px; border-radius: 50%; background: #1f6feb; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; flex: none; }
+.member-form { display: grid; gap: 8px; margin: 10px 0; }
+.member-form .btn { justify-self: start; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.member-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }

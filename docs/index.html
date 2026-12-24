@@ -11,24 +11,27 @@
 <body>
 
   <section id="login" class="hidden">
-    <div class="login-card">
+    <form id="loginForm" class="login-card">
       <div class="logo">📸</div>
       <h1>Album Keluarga</h1>
-      <p>Simpan foto & video perjalanan kita di satu tempat. Masuk dengan akun Google masing-masing.</p>
-      <button id="loginBtn" class="btn primary big">Masuk dengan Google</button>
+      <p>Simpan foto & video perjalanan kita di satu tempat.</p>
+      <input id="loginUser" class="field" type="text" placeholder="Username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      <input id="loginPass" class="field" type="password" placeholder="Password" autocomplete="current-password" required>
+      <button id="loginBtn" class="btn primary big" type="submit">Masuk</button>
       <p id="loginMsg" class="login-msg hidden"></p>
-      <button id="switchAccountBtn" class="ghost small hidden">Pakai akun Google lain</button>
-    </div>
+      <p class="muted small-text">Belum punya akun? Minta dibuatkan oleh admin keluarga.</p>
+    </form>
   </section>
 
   <section id="app" class="hidden">
     <header class="topbar">
       <a class="brand" href="#/">📸 Album Keluarga</a>
       <div class="me">
-        <img id="avatar" alt="" referrerpolicy="no-referrer">
+        <span id="avatar" class="avatar-letter"></span>
         <span id="myName"></span>
-        <button id="manageBtn" class="ghost small" type="button">🔐 Admin</button>
-        <button id="logout" class="ghost small">Keluar</button>
+        <a id="manageBtn" class="ghost small hidden" href="#/akun">👥 Kelola akun</a>
+        <button id="passwordBtn" class="ghost small" type="button" title="Ganti password">🔑</button>
+        <button id="logout" class="ghost small" type="button">Keluar</button>
       </div>
     </header>
 
@@ -80,37 +83,38 @@
       <div class="album-header">
         <a class="ghost small" href="#/">← Semua album</a>
         <h2>👥 Kelola akun</h2>
-        <button id="adminLogoutBtn" class="ghost small hidden" type="button">🔒 Keluar admin</button>
       </div>
       <div class="panel">
-        <p class="muted small-text">Tambahkan akun Google (Gmail) anggota keluarga. Mereka bisa langsung masuk ke aplikasi, melihat semua album, membuat album, dan upload.</p>
-        <form id="addMemberForm" class="add-member">
-          <input id="memberEmail" type="email" placeholder="contoh: nama@gmail.com" autocomplete="off" autocapitalize="off" required>
-          <button class="btn primary" type="submit">＋ Tambah</button>
+        <p class="muted small-text">Buat akun untuk anggota keluarga. Mereka masuk dengan username dan password ini, lalu bisa melihat semua album, membuat album, dan upload.</p>
+        <form id="addMemberForm" class="member-form">
+          <input id="memberName" class="field" type="text" placeholder="Nama (contoh: Mama Dwi)" maxlength="40" required>
+          <input id="memberUser" class="field" type="text" placeholder="Username (contoh: dwi)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" pattern="[a-zA-Z0-9._\-]{3,30}" title="3–30 karakter: huruf, angka, titik, - atau _" required>
+          <input id="memberPass" class="field" type="text" placeholder="Password (min. 4 karakter)" autocomplete="off" autocapitalize="off" minlength="4" required>
+          <label class="check"><input id="memberAdmin" type="checkbox"> Jadikan admin (bisa kelola akun)</label>
+          <button class="btn primary" type="submit">＋ Buat akun</button>
         </form>
         <div class="share-app">
-          <span class="muted small-text">Setelah ditambahkan, kirim link aplikasi ini ke mereka:</span>
+          <span class="muted small-text">Lalu kirim link aplikasi + username & password ke mereka:</span>
           <button id="shareLinkBtn" class="btn small" type="button">🔗 Bagikan link aplikasi</button>
         </div>
       </div>
-      <h3 class="section-title">Anggota</h3>
+      <h3 class="section-title">Akun</h3>
       <ul id="memberList" class="member-list"></ul>
     </div>
 
     <p id="loading" class="muted center hidden">Memuat…</p>
   </section>
 
-  <!-- Login admin -->
-  <div id="adminDialog" class="modal hidden">
-    <form id="adminForm" class="modal-card">
-      <h3>🔐 Login admin</h3>
-      <p class="muted small-text">Masuk sebagai admin untuk mengelola akun anggota keluarga.</p>
-      <input id="adminUser" type="text" placeholder="Username" autocomplete="username" autocapitalize="off" required>
-      <input id="adminPass" type="password" placeholder="Password" autocomplete="current-password" required>
-      <p id="adminMsg" class="login-msg hidden"></p>
+  <!-- Ganti password -->
+  <div id="passDialog" class="modal hidden">
+    <form id="passForm" class="modal-card">
+      <h3>🔑 Ganti password</h3>
+      <input id="oldPass" class="field" type="password" placeholder="Password lama" autocomplete="current-password" required>
+      <input id="newPass" class="field" type="password" placeholder="Password baru (min. 4 karakter)" autocomplete="new-password" minlength="4" required>
+      <p id="passMsg" class="login-msg hidden"></p>
       <div class="modal-actions">
-        <button id="adminCancel" class="ghost" type="button">Batal</button>
-        <button class="btn primary" type="submit">Masuk</button>
+        <button id="passCancel" class="ghost" type="button">Batal</button>
+        <button class="btn primary" type="submit">Simpan</button>
       </div>
     </form>
   </div>
@@ -123,14 +127,12 @@
       <div id="viewerProgress" class="viewer-info hidden"></div>
       <div class="viewer-actions">
         <button id="downloadBtn" class="btn">⬇️ Unduh</button>
-        <a id="openDriveBtn" class="btn" target="_blank" rel="noopener">Buka di Drive</a>
         <button id="deleteBtn" class="danger hidden">🗑️ Hapus</button>
       </div>
     </div>
   </div>
 
   <script src="config.js"></script>
-  <script src="https://accounts.google.com/gsi/client" async></script>
   <script src="app.js"></script>
 </body>
 </html>

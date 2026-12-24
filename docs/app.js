@@ -1,20 +1,13 @@
-// Album Keluarga — berjalan sepenuhnya di browser.
-// Login lewat Google Identity Services, data langsung dibaca/ditulis ke Google Drive.
+// Album Keluarga — website di GitHub Pages.
+// Login pakai username + password; data disimpan ke Google Drive lewat
+// backend Google Apps Script (lihat folder apps-script/).
 
 const CFG = window.APP_CONFIG || {};
-const DRIVE = 'https://www.googleapis.com/drive/v3';
-const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
-const SCOPES = `${DRIVE_SCOPE} openid email profile`;
-const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const MEDIA_Q = "(mimeType contains 'image/' or mimeType contains 'video/')";
-const FILE_FIELDS =
-  'id, name, mimeType, size, createdTime, appProperties, thumbnailLink, webViewLink';
-const TOKEN_KEY = 'albumKeluarga.token';
-const ME_KEY = 'albumKeluarga.me';
-const ADMIN_KEY = 'albumKeluarga.admin';
+const SESSION_KEY = 'albumKeluarga.session';
+const CHUNK = 4 * 1024 * 1024; // kelipatan 256 KB (syarat upload Google Drive)
+const THUMB_BATCH = 24;
 
-const LOOSE_ALBUM = { id: 'root', name: 'Tanpa album' };
+const LOOSE_ALBUM = { id: 'root', name: 'Tanpa album', loose: true };
 
 const EXT_MIME = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
@@ -26,6 +19,7 @@ const EXT_MIME = {
 const $ = (id) => document.getElementById(id);
 
 const state = {
+  token: null,
   me: null,
   albums: [],
   hasLooseFiles: false,
@@ -36,171 +30,112 @@ const state = {
   uploading: false,
   filter: { type: 'all', user: '' },
   viewerUrl: null,
+  viewing: null,
+  thumbs: new Map(),
 };
 
 // =====================================================================
-// Login (Google Identity Services, token berlaku ±1 jam)
+// Panggilan ke backend (Apps Script)
 // =====================================================================
-let tokenClient = null;
-let tokenWaiter = null;
-
 class NeedLogin extends Error {
-  constructor() { super('Perlu masuk lagi'); this.needLogin = true; }
+  constructor(msg) { super(msg || 'Sesi login berakhir, silakan masuk lagi'); this.needLogin = true; }
 }
 
-function waitForGis() {
-  return new Promise((resolve, reject) => {
-    const started = Date.now();
-    (function check() {
-      if (window.google && google.accounts && google.accounts.oauth2) return resolve();
-      if (Date.now() - started > 15000) return reject(new Error('Gagal memuat layanan login Google. Cek koneksi internet.'));
-      setTimeout(check, 100);
-    })();
-  });
+async function api(action, params = {}, { retries = 2 } = {}) {
+  if (!CFG.API_URL || CFG.API_URL.startsWith('ISI_')) throw new Error('Aplikasi belum dikonfigurasi (API_URL di config.js).');
+  const body = JSON.stringify({ action, token: state.token, ...params });
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      // Content-Type text/plain supaya tidak perlu preflight CORS
+      const res = await fetch(CFG.API_URL, { method: 'POST', body, redirect: 'follow' });
+      if (!res.ok) throw new Error(`Server error ${res.status}`);
+      const data = await res.json();
+      if (!data.ok) {
+        if (data.needLogin) { clearSession(); throw new NeedLogin(data.error); }
+        const err = new Error(data.error || 'Terjadi kesalahan');
+        err.server = true;
+        throw err;
+      }
+      return data;
+    } catch (e) {
+      if (e.needLogin || e.server) throw e;
+      lastErr = e;
+      if (attempt < retries) await sleep(800 * (attempt + 1));
+    }
+  }
+  throw new Error(lastErr && /fetch|network|load/i.test(lastErr.message)
+    ? 'Tidak bisa terhubung ke server. Cek koneksi internet.'
+    : (lastErr && lastErr.message) || 'Gagal terhubung');
 }
 
-function initTokenClient() {
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CFG.CLIENT_ID,
-    scope: SCOPES,
-    callback: (resp) => tokenWaiter && tokenWaiter.ok(resp),
-    error_callback: (err) => tokenWaiter && tokenWaiter.fail(err),
-  });
-}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function requestToken(prompt) {
-  return new Promise((resolve, reject) => {
-    tokenWaiter = {
-      ok(resp) {
-        if (resp.error) return reject(new Error(resp.error_description || resp.error));
-        if (!google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE)) {
-          return reject(new Error('Akses Google Drive belum diizinkan. Masuk lagi dan centang izin Google Drive.'));
-        }
-        const token = {
-          access_token: resp.access_token,
-          expires_at: Date.now() + (Number(resp.expires_in || 3600) - 120) * 1000,
-        };
-        localStorage.setItem(TOKEN_KEY, JSON.stringify(token));
-        resolve(token);
-      },
-      fail(err) {
-        const type = err && err.type;
-        reject(new Error(type === 'popup_closed' ? 'Jendela login ditutup.' :
-          type === 'popup_failed_to_open' ? 'Popup login diblokir browser. Izinkan popup lalu coba lagi.' :
-          (err && err.message) || 'Login gagal'));
-      },
-    };
-    const me = storedMe();
-    const opts = { prompt };
-    if (me && prompt !== 'select_account') opts.login_hint = me.email;
-    tokenClient.requestAccessToken(opts);
-  });
-}
-
-function validToken() {
+// =====================================================================
+// Sesi login
+// =====================================================================
+function loadSession() {
   try {
-    const t = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
-    if (t && t.access_token && t.expires_at > Date.now()) return t;
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    if (s && s.token && s.user) { state.token = s.token; state.me = s.user; return true; }
   } catch { /* abaikan */ }
-  return null;
+  return false;
 }
 
-function storedMe() {
-  try { return JSON.parse(localStorage.getItem(ME_KEY) || 'null'); } catch { return null; }
+function saveSession(token, user) {
+  state.token = token;
+  state.me = user;
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ token, user }));
 }
 
-function clearSession(keepMe) {
-  localStorage.removeItem(TOKEN_KEY);
-  if (!keepMe) { localStorage.removeItem(ME_KEY); localStorage.removeItem(ADMIN_KEY); }
+function clearSession() {
+  state.token = null;
+  state.me = null;
+  localStorage.removeItem(SESSION_KEY);
 }
 
-// Pemanggil Drive API dengan token pengguna
-async function gfetch(url, opts = {}) {
-  const token = validToken();
-  if (!token) throw new NeedLogin();
-  const res = await fetch(url, {
-    ...opts,
-    headers: { ...(opts.headers || {}), Authorization: `Bearer ${token.access_token}` },
-  });
-  if (res.status === 401) {
-    clearSession(true);
-    throw new NeedLogin();
-  }
-  if (!res.ok) {
-    let msg = '';
-    try { const d = await res.json(); msg = d.error && d.error.message; } catch { /* abaikan */ }
-    const err = new Error(msg || `Error ${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res;
-}
-
-async function gjson(url, opts) {
-  const res = await gfetch(url, opts);
-  return res.json();
-}
-
-function q(params) {
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) p.set(k, v);
-  return p.toString();
-}
-
-// =====================================================================
-// Tampilan login
-// =====================================================================
 function showLogin(message) {
   $('app').classList.add('hidden');
   $('viewer').classList.add('hidden');
+  $('passDialog').classList.add('hidden');
   $('login').classList.remove('hidden');
-  const me = storedMe();
-  $('loginBtn').textContent = me ? `Lanjutkan sebagai ${me.name || me.email}` : 'Masuk dengan Google';
-  $('switchAccountBtn').classList.toggle('hidden', !me);
   $('loginMsg').textContent = message || '';
   $('loginMsg').classList.toggle('hidden', !message);
 }
 
-async function doLogin(prompt) {
-  $('loginBtn').disabled = true;
+async function doLogin(e) {
+  e.preventDefault();
+  const btn = $('loginBtn');
+  btn.disabled = true;
+  btn.textContent = 'Memeriksa…';
   try {
-    await requestToken(prompt);
-    const info = await gjson('https://www.googleapis.com/oauth2/v3/userinfo');
-    const me = { email: (info.email || '').toLowerCase(), name: info.name || info.email, picture: info.picture || '' };
-    localStorage.setItem(ME_KEY, JSON.stringify(me));
-
-    // Pastikan akun ini punya akses ke folder keluarga
-    try {
-      await gjson(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}?fields=id`);
-    } catch (e) {
-      if (e.status === 404 || e.status === 403) {
-        clearSession(true);
-        showLogin(`Akun ${me.email} belum punya akses ke folder Album Keluarga. Minta pemilik folder membagikannya (sebagai Editor), lalu coba lagi.`);
-        return;
-      }
-      throw e;
-    }
-
+    const data = await api('login', {
+      username: $('loginUser').value.trim().toLowerCase(),
+      password: $('loginPass').value,
+    });
+    saveSession(data.token, data.user);
+    $('loginPass').value = '';
     await startApp();
-  } catch (e) {
-    showLogin(e.message);
+  } catch (err) {
+    showLogin(err.message);
   } finally {
-    $('loginBtn').disabled = false;
+    btn.disabled = false;
+    btn.textContent = 'Masuk';
   }
 }
 
 async function logout() {
-  const t = validToken();
-  if (t) { try { google.accounts.oauth2.revoke(t.access_token, () => {}); } catch { /* abaikan */ } }
-  clearSession(false);
+  if (state.uploading && !confirm('Upload sedang berjalan. Tetap keluar?')) return;
+  const token = state.token;
+  clearSession();
   location.hash = '#/';
   showLogin();
+  if (token) { try { await fetch(CFG.API_URL, { method: 'POST', body: JSON.stringify({ action: 'logout', token }) }); } catch { /* abaikan */ } }
 }
 
-// Tangani error umum: perlu login lagi atau tampilkan pesan
 function handleError(e, prefix) {
   if (e && e.needLogin) {
-    showLogin('Sesi login berakhir (berlaku sekitar 1 jam). Tekan tombol di atas untuk lanjut.');
+    showLogin('Sesi login berakhir. Silakan masuk lagi.');
     return;
   }
   alert((prefix ? prefix + ': ' : '') + (e && e.message ? e.message : e));
@@ -211,53 +146,32 @@ function handleError(e, prefix) {
 // =====================================================================
 let wired = false;
 
-async function boot() {
-  if (!CFG.CLIENT_ID || CFG.CLIENT_ID.startsWith('ISI_')) {
-    showLogin('Aplikasi belum dikonfigurasi: isi CLIENT_ID di docs/config.js.');
+function boot() {
+  $('loginForm').addEventListener('submit', doLogin);
+  if (!CFG.API_URL || CFG.API_URL.startsWith('ISI_')) {
+    showLogin('Aplikasi belum dikonfigurasi: isi API_URL di docs/config.js.');
     $('loginBtn').disabled = true;
     return;
   }
-
-  $('loginBtn').addEventListener('click', () => doLogin(''));
-  $('switchAccountBtn').addEventListener('click', () => { clearSession(false); doLogin('select_account'); });
-
-  try {
-    await waitForGis();
-    initTokenClient();
-  } catch (e) {
-    showLogin(e.message);
-    return;
-  }
-
-  if (validToken() && storedMe()) {
-    await startApp();
-  } else {
-    showLogin();
-  }
+  if (loadSession()) startApp();
+  else showLogin();
 }
 
 async function startApp() {
-  state.me = storedMe();
   $('login').classList.add('hidden');
   $('app').classList.remove('hidden');
-  $('myName').textContent = state.me.email.split('@')[0];
-  if (state.me.picture) $('avatar').src = state.me.picture;
-  updateAdminUi();
+  renderMe();
 
   if (!wired) {
     wired = true;
     $('addMemberForm').addEventListener('submit', addMember);
     $('shareLinkBtn').addEventListener('click', shareAppLink);
     $('newAlbumBtn').addEventListener('click', createAlbum);
-    $('manageBtn').addEventListener('click', () => {
-      if (isAdmin()) location.hash = '#/akun';
-      else openAdminDialog();
-    });
-    $('adminForm').addEventListener('submit', adminLogin);
-    $('adminCancel').addEventListener('click', closeAdminDialog);
-    $('adminLogoutBtn').addEventListener('click', adminLogout);
     $('renameAlbumBtn').addEventListener('click', renameAlbum);
     $('deleteAlbumBtn').addEventListener('click', deleteAlbum);
+    $('passwordBtn').addEventListener('click', openPassDialog);
+    $('passForm').addEventListener('submit', changePassword);
+    $('passCancel').addEventListener('click', () => $('passDialog').classList.add('hidden'));
     $('backBtn').addEventListener('click', () => { location.hash = '#/'; });
     $('fileInput').addEventListener('change', (e) => uploadFiles(e.target.files));
     $('typeFilter').addEventListener('change', (e) => { state.filter.type = e.target.value; renderFiles(); });
@@ -272,10 +186,24 @@ async function startApp() {
     });
   }
 
+  // Segarkan data akun (peran bisa berubah) tanpa menunggu
+  api('me').then((d) => { saveSession(state.token, d.user); renderMe(); }).catch((e) => { if (e.needLogin) handleError(e); });
+
   await route();
 }
 
-// URL: #/ = daftar album, #/album/<id> = isi album (tombol Back HP ikut berfungsi)
+function renderMe() {
+  const me = state.me || {};
+  $('myName').textContent = me.name || me.username || '';
+  $('avatar').textContent = (me.name || me.username || '?').charAt(0).toUpperCase();
+  $('manageBtn').classList.toggle('hidden', !isAdmin());
+}
+
+function isAdmin() {
+  return !!(state.me && state.me.role === 'admin');
+}
+
+// URL: #/ = daftar album, #/album/<id> = isi album, #/akun = kelola akun
 async function route() {
   if ($('app').classList.contains('hidden')) return;
   closeViewer();
@@ -285,66 +213,6 @@ async function route() {
   else await showAlbums();
 }
 
-function isAdminEmail() {
-  return !!(state.me && CFG.ADMIN_EMAIL && state.me.email === CFG.ADMIN_EMAIL.toLowerCase());
-}
-
-// Admin = akun ADMIN_EMAIL, atau siapa saja yang sudah login admin (username + password)
-function isAdmin() {
-  return isAdminEmail() || localStorage.getItem(ADMIN_KEY) === '1';
-}
-
-function updateAdminUi() {
-  const admin = isAdmin();
-  $('manageBtn').textContent = admin ? '👥 Kelola akun' : '🔐 Admin';
-  $('adminLogoutBtn').classList.toggle('hidden', !admin || isAdminEmail());
-}
-
-// =====================================================================
-// Login admin (username + password)
-// =====================================================================
-async function sha256Hex(text) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function openAdminDialog() {
-  $('adminUser').value = '';
-  $('adminPass').value = '';
-  $('adminMsg').classList.add('hidden');
-  $('adminDialog').classList.remove('hidden');
-  setTimeout(() => $('adminUser').focus(), 50);
-}
-
-function closeAdminDialog() {
-  $('adminDialog').classList.add('hidden');
-}
-
-async function adminLogin(e) {
-  e.preventDefault();
-  const user = $('adminUser').value.trim().toLowerCase();
-  const hash = await sha256Hex($('adminPass').value);
-  const ok = user === String(CFG.ADMIN_USERNAME || '').toLowerCase()
-    && hash === String(CFG.ADMIN_PASSWORD_SHA256 || '').toLowerCase();
-  if (!ok) {
-    $('adminMsg').textContent = 'Username atau password salah.';
-    $('adminMsg').classList.remove('hidden');
-    $('adminPass').value = '';
-    return;
-  }
-  localStorage.setItem(ADMIN_KEY, '1');
-  closeAdminDialog();
-  updateAdminUi();
-  location.hash = '#/akun';
-}
-
-function adminLogout() {
-  localStorage.removeItem(ADMIN_KEY);
-  updateAdminUi();
-  location.hash = '#/';
-}
-
-// Tampilkan satu halaman, sembunyikan yang lain
 function showView(id) {
   for (const v of ['albumsView', 'albumView', 'membersView']) {
     $(v).classList.toggle('hidden', v !== id);
@@ -352,7 +220,7 @@ function showView(id) {
 }
 
 // =====================================================================
-// Helper umum
+// Helper
 // =====================================================================
 function formatDate(iso, withTime = true) {
   if (!iso) return '';
@@ -377,56 +245,37 @@ function guessMime(file) {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   if (EXT_MIME[ext]) return EXT_MIME[ext];
   if (file.type && (file.type.startsWith('image/') || file.type.startsWith('video/'))) return file.type;
-  return null;
+  return '';
 }
 
-function sizedThumb(link, size) {
-  if (!link) return '';
-  return link.replace(/=s\d+$/, `=s${size}`);
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = () => reject(new Error('Gagal membaca file'));
+    r.readAsDataURL(blob);
+  });
 }
 
-function parentIdFor(albumId) {
-  return albumId === 'root' ? CFG.FOLDER_ID : albumId;
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 // =====================================================================
 // Album
 // =====================================================================
-async function loadAlbums() {
-  const albums = [];
-  let pageToken;
-  do {
-    const data = await gjson(`${DRIVE}/files?` + q({
-      q: `'${CFG.FOLDER_ID}' in parents and trashed = false and mimeType = '${FOLDER_MIME}'`,
-      fields: 'nextPageToken, files(id, name, createdTime, appProperties)',
-      orderBy: 'createdTime desc',
-      pageSize: 200,
-      pageToken,
-    }));
-    for (const f of data.files || []) {
-      const p = f.appProperties || {};
-      albums.push({ id: f.id, name: f.name, createdTime: f.createdTime, createdBy: p.createdBy || '', createdByName: p.createdByName || '' });
-    }
-    pageToken = data.nextPageToken;
-  } while (pageToken);
-
-  const loose = await gjson(`${DRIVE}/files?` + q({
-    q: `'${CFG.FOLDER_ID}' in parents and trashed = false and ${MEDIA_Q}`,
-    fields: 'files(id)',
-    pageSize: 1,
-  }));
-
-  state.albums = albums;
-  state.hasLooseFiles = (loose.files || []).length > 0;
-}
-
 async function showAlbums() {
   state.album = null;
   document.title = 'Album Keluarga';
   showView('albumsView');
   setLoading(true);
   try {
-    await loadAlbums();
+    const data = await api('listAlbums');
+    state.albums = data.albums || [];
+    state.hasLooseFiles = !!data.hasLoose;
     renderAlbums();
   } catch (e) {
     handleError(e, 'Gagal memuat album');
@@ -438,9 +287,8 @@ async function showAlbums() {
 function renderAlbums() {
   const grid = $('albumGrid');
   grid.innerHTML = '';
-
   const list = [...state.albums];
-  if (state.hasLooseFiles) list.push({ ...LOOSE_ALBUM, loose: true });
+  if (state.hasLooseFiles) list.push(LOOSE_ALBUM);
 
   for (const a of list) {
     const card = document.createElement('a');
@@ -459,64 +307,44 @@ function renderAlbums() {
 
     const meta = document.createElement('div');
     meta.className = 'album-meta';
-    meta.textContent = a.loose
-      ? 'Foto lama sebelum ada album'
-      : formatDate(a.createdTime, false);
+    meta.textContent = a.loose ? 'Foto lama sebelum ada album' : formatDate(a.createdTime, false);
     card.appendChild(meta);
 
     grid.appendChild(card);
   }
-
   $('albumsEmpty').classList.toggle('hidden', list.length > 0);
-}
-
-async function createAlbum() {
-  const raw = prompt('Nama album / dokumentasi?\nContoh: Liburan Bali Des 2026') || '';
-  const name = raw.trim().replace(/\s+/g, ' ');
-  if (!name) return;
-  if (name.length > 100) { alert('Nama album maksimal 100 karakter'); return; }
-  try {
-    const f = await gjson(`${DRIVE}/files?fields=id,name,createdTime`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        mimeType: FOLDER_MIME,
-        parents: [CFG.FOLDER_ID],
-        appProperties: {
-          createdBy: state.me.email,
-          createdByName: String(state.me.name || '').slice(0, 40),
-        },
-      }),
-    });
-    state.albums.unshift({ id: f.id, name: f.name, createdTime: f.createdTime, createdBy: state.me.email, createdByName: state.me.name });
-    location.hash = `#/album/${encodeURIComponent(f.id)}`;
-  } catch (e) {
-    handleError(e, 'Gagal membuat album');
-  }
 }
 
 function cleanAlbumName(raw) {
   return String(raw || '').trim().replace(/\s+/g, ' ');
 }
 
+async function createAlbum() {
+  const name = cleanAlbumName(prompt('Nama album / dokumentasi?\nContoh: Liburan Bali Des 2026'));
+  if (!name) return;
+  if (name.length > 100) { alert('Nama album maksimal 100 karakter'); return; }
+  try {
+    const { album } = await api('createAlbum', { name });
+    state.albums.unshift(album);
+    location.hash = `#/album/${encodeURIComponent(album.id)}`;
+  } catch (e) {
+    handleError(e, 'Gagal membuat album');
+  }
+}
+
 async function renameAlbum() {
   const album = state.album;
-  if (!album || album.id === 'root') return;
+  if (!album || album.loose) return;
   const name = cleanAlbumName(prompt('Nama baru album:', album.name));
   if (!name || name === album.name) return;
   if (name.length > 100) { alert('Nama album maksimal 100 karakter'); return; }
   try {
-    const f = await gjson(`${DRIVE}/files/${encodeURIComponent(album.id)}?fields=id,name`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
-    });
-    album.name = f.name;
+    const res = await api('renameAlbum', { id: album.id, name });
+    album.name = res.album.name;
     const cached = state.albums.find((a) => a.id === album.id);
-    if (cached) cached.name = f.name;
-    $('albumTitle').textContent = f.name;
-    document.title = `${f.name} · Album Keluarga`;
+    if (cached) cached.name = album.name;
+    $('albumTitle').textContent = album.name;
+    document.title = `${album.name} · Album Keluarga`;
   } catch (e) {
     handleError(e, 'Gagal mengganti nama album');
   }
@@ -524,24 +352,15 @@ async function renameAlbum() {
 
 async function deleteAlbum() {
   const album = state.album;
-  if (!album || album.id === 'root') return;
+  if (!album || album.loose) return;
   const count = state.files.length;
-  const more = state.nextPageToken ? '+' : '';
-  const isi = count ? `\n\nAlbum ini berisi ${count}${more} foto/video yang ikut terhapus.` : '';
-  if (!confirm(`Hapus album "${album.name}"?${isi}\n\nAlbum dipindah ke Sampah Google Drive pemiliknya dan masih bisa dipulihkan dari sana selama 30 hari.`)) return;
+  const isi = count ? `\n\nAlbum ini berisi ${count}${state.nextPageToken ? '+' : ''} foto/video yang ikut terhapus.` : '';
+  if (!confirm(`Hapus album "${album.name}"?${isi}\n\nAlbum dipindah ke Sampah Google Drive admin dan masih bisa dipulihkan dari sana selama 30 hari.`)) return;
   try {
-    await gfetch(`${DRIVE}/files/${encodeURIComponent(album.id)}?fields=id`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trashed: true }),
-    });
+    await api('deleteAlbum', { id: album.id });
     state.albums = state.albums.filter((a) => a.id !== album.id);
     location.hash = '#/';
   } catch (e) {
-    if (e.status === 403) {
-      alert('Album ini hanya bisa dihapus oleh orang yang membuatnya' + (album.createdBy ? ` (${album.createdBy})` : '') + '.');
-      return;
-    }
     handleError(e, 'Gagal menghapus album');
   }
 }
@@ -551,32 +370,34 @@ async function deleteAlbum() {
 // =====================================================================
 async function openAlbum(albumId) {
   showView('albumView');
-
   let album = albumId === 'root' ? LOOSE_ALBUM : state.albums.find((a) => a.id === albumId);
-  if (!album) {
-    try {
-      const f = await gjson(`${DRIVE}/files/${encodeURIComponent(albumId)}?fields=id,name,mimeType,parents,trashed,appProperties`);
-      if (f.trashed || f.mimeType !== FOLDER_MIME || !(f.parents || []).includes(CFG.FOLDER_ID)) {
-        throw new Error('Album tidak ditemukan');
-      }
-      album = { id: f.id, name: f.name, createdBy: (f.appProperties || {}).createdBy || '' };
-    } catch (e) {
-      handleError(e.status === 404 ? new Error('Album tidak ditemukan') : e);
-      if (!e.needLogin) location.hash = '#/';
-      return;
-    }
-  }
+  if (!album) album = { id: albumId, name: '…', createdBy: '' };
 
   state.album = album;
   state.filter = { type: 'all', user: '' };
   $('typeFilter').value = 'all';
-  $('albumTitle').textContent = album.name;
-  $('albumActions').classList.toggle('hidden', !!album.loose || album.id === 'root');
-  $('deleteAlbumBtn').classList.toggle('hidden', !(isAdmin() || album.createdBy === state.me.email));
-  document.title = `${album.name} · Album Keluarga`;
+  setAlbumHeader();
   $('grid').innerHTML = '';
-  state.loading = false; // permintaan album sebelumnya diabaikan lewat cek albumId
+  state.loading = false;
   await loadFiles(true);
+
+  // Album dibuka langsung dari link: ambil namanya
+  if (album.name === '…' && state.album === album) {
+    try {
+      const data = await api('listAlbums');
+      state.albums = data.albums || [];
+      const found = state.albums.find((a) => a.id === albumId);
+      if (found) { Object.assign(album, found); setAlbumHeader(); }
+    } catch { /* abaikan */ }
+  }
+}
+
+function setAlbumHeader() {
+  const album = state.album;
+  $('albumTitle').textContent = album.name;
+  document.title = `${album.name} · Album Keluarga`;
+  $('albumActions').classList.toggle('hidden', !!album.loose);
+  $('deleteAlbumBtn').classList.toggle('hidden', !(isAdmin() || album.createdBy === state.me.username));
 }
 
 async function loadFiles(reset) {
@@ -585,38 +406,17 @@ async function loadFiles(reset) {
   state.loading = true;
   $('loadMore').disabled = true;
   setLoading(true);
-
-  if (reset) {
-    state.files = [];
-    state.nextPageToken = null;
-  }
+  if (reset) { state.files = []; state.nextPageToken = null; }
 
   try {
-    const data = await gjson(`${DRIVE}/files?` + q({
-      q: `'${parentIdFor(albumId)}' in parents and trashed = false and ${MEDIA_Q}`,
-      fields: `nextPageToken, files(${FILE_FIELDS})`,
-      orderBy: 'createdTime desc',
-      pageSize: 60,
-      pageToken: state.nextPageToken || undefined,
-    }));
-    if (!state.album || state.album.id !== albumId) return; // pengguna sudah pindah album
+    const data = await api('listFiles', { albumId, pageToken: state.nextPageToken || undefined });
+    if (!state.album || state.album.id !== albumId) return;
     for (const f of data.files || []) {
-      const p = f.appProperties || {};
-      state.files.push({
-        id: f.id,
-        name: f.name,
-        mimeType: f.mimeType,
-        size: Number(f.size || 0),
-        createdTime: f.createdTime,
-        isVideo: f.mimeType.startsWith('video/'),
-        thumbnailLink: f.thumbnailLink || '',
-        webViewLink: f.webViewLink || '',
-        uploadedBy: p.uploadedBy || '',
-        uploadedByName: p.uploadedByName || p.uploadedBy || '',
-      });
+      state.files.push({ ...f, isVideo: String(f.mimeType).startsWith('video/') });
     }
     state.nextPageToken = data.nextPageToken || null;
   } catch (e) {
+    if (/tidak ditemukan/i.test(e.message)) { alert('Album tidak ditemukan'); location.hash = '#/'; return; }
     handleError(e, 'Gagal memuat');
   } finally {
     state.loading = false;
@@ -632,13 +432,11 @@ function refreshUserFilter() {
   const select = $('userFilter');
   const current = state.filter.user;
   const people = new Map();
-  for (const f of state.files) {
-    if (f.uploadedBy) people.set(f.uploadedBy, f.uploadedByName);
-  }
+  for (const f of state.files) if (f.uploadedBy) people.set(f.uploadedBy, f.uploadedByName || f.uploadedBy);
   select.innerHTML = '<option value="">Semua pengunggah</option>';
-  for (const [email, name] of people) {
+  for (const [id, name] of people) {
     const opt = document.createElement('option');
-    opt.value = email;
+    opt.value = id;
     opt.textContent = name;
     select.appendChild(opt);
   }
@@ -649,7 +447,6 @@ function refreshUserFilter() {
 function renderFiles() {
   const grid = $('grid');
   grid.innerHTML = '';
-
   const items = state.files.filter((f) =>
     (state.filter.type === 'all' || (state.filter.type === 'video') === f.isVideo) &&
     (!state.filter.user || f.uploadedBy === state.filter.user)
@@ -659,29 +456,20 @@ function renderFiles() {
     const tile = document.createElement('button');
     tile.className = 'tile';
     tile.title = f.name;
+    tile.dataset.id = f.id;
     tile.addEventListener('click', () => openViewer(f));
 
-    if (f.isVideo) {
-      const ph = document.createElement('div');
-      ph.className = 'vid-placeholder';
-      ph.textContent = '▶';
-      tile.appendChild(ph);
-    }
+    const ph = document.createElement('div');
+    ph.className = 'vid-placeholder';
+    ph.textContent = f.isVideo ? '▶' : '🖼️';
+    tile.appendChild(ph);
 
-    if (f.thumbnailLink) {
-      const img = document.createElement('img');
-      img.loading = 'lazy';
-      img.alt = '';
-      img.referrerPolicy = 'no-referrer';
-      img.src = sizedThumb(f.thumbnailLink, 400);
-      img.onerror = () => { img.style.display = 'none'; };
-      tile.appendChild(img);
-    } else if (!f.isVideo) {
-      const ph = document.createElement('div');
-      ph.className = 'vid-placeholder';
-      ph.textContent = '🖼️';
-      tile.appendChild(ph);
-    }
+    const img = document.createElement('img');
+    img.alt = '';
+    img.style.display = 'none';
+    tile.appendChild(img);
+    const cached = state.thumbs.get(f.id);
+    if (cached) { img.src = cached; img.style.display = ''; }
 
     if (f.isVideo) {
       const badge = document.createElement('span');
@@ -697,30 +485,58 @@ function renderFiles() {
 
     grid.appendChild(tile);
   }
-
   $('empty').classList.toggle('hidden', items.length > 0 || state.loading);
+  loadThumbs();
+}
+
+// Thumbnail diambil lewat server (file di Drive tetap privat), per kelompok
+let thumbsBusy = false;
+async function loadThumbs() {
+  if (thumbsBusy) return;
+  thumbsBusy = true;
+  try {
+    for (;;) {
+      const albumId = state.album && state.album.id;
+      const need = state.files.filter((f) => f.hasThumb && !state.thumbs.has(f.id)).slice(0, THUMB_BATCH);
+      if (!need.length) break;
+      let data;
+      try {
+        data = await api('thumbs', { ids: need.map((f) => f.id), size: 400 }, { retries: 1 });
+      } catch (e) {
+        if (e.needLogin) return handleError(e);
+        break;
+      }
+      for (const f of need) state.thumbs.set(f.id, (data.thumbs || {})[f.id] || '');
+      if (!state.album || state.album.id !== albumId) continue;
+      for (const f of need) {
+        const src = state.thumbs.get(f.id);
+        const tile = document.querySelector(`.tile[data-id="${CSS.escape(f.id)}"]`);
+        if (src && tile) { const img = tile.querySelector('img'); img.src = src; img.style.display = ''; }
+      }
+    }
+  } finally {
+    thumbsBusy = false;
+  }
 }
 
 // =====================================================================
 // Viewer, unduh, hapus
 // =====================================================================
-// Mengunduh isi file asli dari Drive sebagai Blob, dengan progres
-async function fetchBlob(fileId, onProgress) {
-  const res = await gfetch(`${DRIVE}/files/${encodeURIComponent(fileId)}?alt=media`);
-  const total = Number(res.headers.get('content-length')) || 0;
-  const type = res.headers.get('content-type') || '';
-  if (!res.body || !total) return res.blob();
-  const reader = res.body.getReader();
-  const chunks = [];
-  let got = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    got += value.length;
-    if (onProgress) onProgress(Math.min(100, Math.round((got / total) * 100)));
-  }
-  return new Blob(chunks, { type });
+async function fetchBlob(file, onProgress) {
+  const parts = [];
+  let offset = 0;
+  let total = file.size || 0;
+  let type = file.mimeType || '';
+  do {
+    const d = await api('download', { id: file.id, offset, length: CHUNK });
+    const bytes = base64ToBytes(d.data);
+    if (!bytes.length) break;
+    parts.push(bytes);
+    offset += bytes.length;
+    total = d.total || total;
+    if (onProgress && total) onProgress(Math.min(100, Math.round((offset / total) * 100)));
+  } while (offset < total);
+  return new Blob(parts, { type });
 }
 
 function setViewerProgress(text) {
@@ -733,6 +549,11 @@ function revokeViewerUrl() {
   state.viewerUrl = null;
 }
 
+async function getBlob(current, onProgress) {
+  if (!current.blob) current.blob = await fetchBlob(current.file, onProgress);
+  return current.blob;
+}
+
 function openViewer(f) {
   revokeViewerUrl();
   const body = $('viewerBody');
@@ -740,17 +561,15 @@ function openViewer(f) {
   setViewerProgress('');
   const current = { file: f, blob: null };
   state.viewing = current;
+  const thumb = state.thumbs.get(f.id);
 
   if (f.isVideo) {
-    // Video diunduh dulu dari Drive (butuh login), baru diputar
     const box = document.createElement('div');
     box.className = 'video-start';
-    if (f.thumbnailLink) {
+    if (thumb) {
       const poster = document.createElement('img');
-      poster.referrerPolicy = 'no-referrer';
-      poster.src = sizedThumb(f.thumbnailLink, 1200);
+      poster.src = thumb;
       poster.alt = '';
-      poster.onerror = () => { poster.style.display = 'none'; };
       box.appendChild(poster);
     }
     const play = document.createElement('button');
@@ -779,46 +598,43 @@ function openViewer(f) {
     box.appendChild(play);
     body.appendChild(box);
   } else {
-    // Foto: tampilkan versi besar dari Drive (cepat), atau unduh asli kalau tidak ada
+    // Foto: tampilkan thumbnail dulu, lalu versi besar dari server
     const img = document.createElement('img');
     img.alt = f.name;
-    img.referrerPolicy = 'no-referrer';
-    const loadOriginal = async () => {
+    if (thumb) img.src = thumb;
+    body.appendChild(img);
+    setViewerProgress('Memuat foto…');
+    (async () => {
       try {
-        setViewerProgress('Memuat foto…');
-        const blob = await getBlob(current, (pct) => setViewerProgress(`Memuat foto… ${pct}%`));
+        let src = '';
+        if (f.hasThumb) {
+          const d = await api('thumbs', { ids: [f.id], size: 1600 });
+          src = (d.thumbs || {})[f.id] || '';
+        }
+        if (!src) {
+          const blob = await getBlob(current, (pct) => setViewerProgress(`Memuat foto… ${pct}%`));
+          if (state.viewing !== current) return;
+          revokeViewerUrl();
+          state.viewerUrl = URL.createObjectURL(blob);
+          src = state.viewerUrl;
+        }
         if (state.viewing !== current) return;
-        revokeViewerUrl();
-        state.viewerUrl = URL.createObjectURL(blob);
-        img.src = state.viewerUrl;
+        img.src = src;
         setViewerProgress('');
       } catch (e) {
         setViewerProgress('');
-        handleError(e, 'Gagal memuat foto');
+        if (e.needLogin) handleError(e);
       }
-    };
-    if (f.thumbnailLink) {
-      img.onerror = () => { img.onerror = null; loadOriginal(); };
-      img.src = sizedThumb(f.thumbnailLink, 1600);
-    } else {
-      loadOriginal();
-    }
-    body.appendChild(img);
+    })();
   }
 
   const parts = [f.name, formatDate(f.createdTime), formatSize(f.size), `oleh ${f.uploadedByName || '-'}`];
   $('viewerInfo').textContent = parts.filter(Boolean).join(' · ');
   $('downloadBtn').onclick = () => downloadFile(current);
   $('downloadBtn').disabled = false;
-  $('openDriveBtn').href = f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`;
-  $('deleteBtn').classList.toggle('hidden', f.uploadedBy !== state.me.email);
+  $('deleteBtn').classList.toggle('hidden', !(isAdmin() || f.uploadedBy === state.me.username));
   $('deleteBtn').onclick = () => deleteFile(f);
   $('viewer').classList.remove('hidden');
-}
-
-async function getBlob(current, onProgress) {
-  if (!current.blob) current.blob = await fetchBlob(current.file.id, onProgress);
-  return current.blob;
 }
 
 async function downloadFile(current) {
@@ -853,13 +669,9 @@ function closeViewer() {
 }
 
 async function deleteFile(f) {
-  if (!confirm(`Hapus "${f.name}"?\nFile akan masuk ke Trash Google Drive.`)) return;
+  if (!confirm(`Hapus "${f.name}"?\nFile akan masuk ke Sampah Google Drive admin.`)) return;
   try {
-    await gfetch(`${DRIVE}/files/${encodeURIComponent(f.id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trashed: true }),
-    });
+    await api('deleteFile', { id: f.id });
     state.files = state.files.filter((x) => x.id !== f.id);
     closeViewer();
     refreshUserFilter();
@@ -870,61 +682,29 @@ async function deleteFile(f) {
 }
 
 // =====================================================================
-// Upload langsung dari HP ke Google Drive (resumable upload)
+// Upload: file dipotong 4 MB lalu dikirim ke server satu per satu
 // =====================================================================
-async function uploadOne(file, parentId, onProgress) {
-  const mime = guessMime(file);
-  if (!mime) throw new Error('Bukan foto atau video');
+async function uploadOne(file, albumId, onProgress) {
+  const mimeType = guessMime(file);
+  if (!mimeType) throw new Error('Bukan foto atau video');
+  if (!file.size) throw new Error('File kosong');
 
-  // 1) Buka sesi upload di Drive
-  const init = await gfetch(`${UPLOAD}/files?uploadType=resumable&fields=id`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json; charset=UTF-8',
-      'X-Upload-Content-Type': mime,
-      'X-Upload-Content-Length': String(file.size),
-    },
-    body: JSON.stringify({
-      name: file.name,
-      parents: [parentId],
-      // Batas Google: kunci + nilai appProperties maks. 124 byte
-      appProperties: {
-        uploadedBy: state.me.email,
-        uploadedByName: String(state.me.name || '').slice(0, 40),
-      },
-    }),
-  });
-  const sessionUrl = init.headers.get('location');
-  if (!sessionUrl) throw new Error('Gagal memulai upload');
-
-  // 2) Kirim isi file dengan progres
-  await new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', sessionUrl);
-    xhr.setRequestHeader('Content-Type', mime);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => (xhr.status === 200 || xhr.status === 201)
-      ? resolve()
-      : reject(new Error(`Gagal upload (${xhr.status})`));
-    xhr.onerror = () => reject(new Error('Koneksi terputus'));
-    xhr.send(file);
-  });
+  const { uploadId } = await api('startUpload', { albumId, name: file.name, mimeType, size: file.size });
+  onProgress(0);
+  for (let offset = 0; offset < file.size; offset += CHUNK) {
+    const data = await blobToBase64(file.slice(offset, Math.min(offset + CHUNK, file.size)));
+    const res = await api('uploadChunk', { uploadId, offset, data });
+    onProgress(Math.round((Math.min(offset + CHUNK, file.size) / file.size) * 100));
+    if (res.done) return res.id;
+  }
+  throw new Error('Upload tidak selesai');
 }
 
 async function uploadFiles(fileList) {
   const files = [...fileList];
   if (!files.length || !state.album) return;
 
-  if (!validToken()) {
-    $('fileInput').value = '';
-    handleError(new NeedLogin());
-    return;
-  }
-
   const album = state.album;
-  const parentId = parentIdFor(album.id);
   const status = $('uploadStatus');
   status.classList.remove('hidden');
   const setStatus = (t) => { status.textContent = t; };
@@ -937,9 +717,7 @@ async function uploadFiles(fileList) {
     const f = files[i];
     const label = `(${i + 1}/${files.length}) ${f.name}`;
     try {
-      await uploadOne(f, parentId, (pct) => {
-        setStatus(`Upload ke "${album.name}" ${label} — ${pct}%`);
-      });
+      await uploadOne(f, album.id, (pct) => setStatus(`Upload ke "${album.name}" ${label} — ${pct}%`));
       ok++;
     } catch (e) {
       if (e.needLogin) {
@@ -952,160 +730,149 @@ async function uploadFiles(fileList) {
   }
 
   state.uploading = false;
-  setStatus(`Selesai: ${ok} berhasil${failed.length ? `, ${failed.length} gagal` : ''} di "${album.name}". Jangan tutup halaman saat upload.`);
+  setStatus(`Selesai: ${ok} berhasil${failed.length ? `, ${failed.length} gagal` : ''} di "${album.name}".`);
   if (failed.length) alert(failed.join('\n'));
-
   $('fileInput').value = '';
-  if (!validToken()) {
-    handleError(new NeedLogin());
-    return;
-  }
+  if (!state.token) { handleError(new NeedLogin()); return; }
   if (state.album && state.album.id === album.id) await loadFiles(true);
   setTimeout(() => status.classList.add('hidden'), 8000);
 }
 
 // =====================================================================
-// Kelola akun (khusus admin): anggota = orang yang diberi akses ke folder Drive
+// Ganti password sendiri
 // =====================================================================
-const ROLE_LABEL = {
-  owner: 'Pemilik (admin)',
-  organizer: 'Pengelola',
-  fileOrganizer: 'Pengelola',
-  writer: 'Anggota, bisa upload',
-  commenter: 'Hanya lihat',
-  reader: 'Hanya lihat',
-};
+function openPassDialog() {
+  $('oldPass').value = '';
+  $('newPass').value = '';
+  $('passMsg').classList.add('hidden');
+  $('passDialog').classList.remove('hidden');
+  setTimeout(() => $('oldPass').focus(), 50);
+}
 
+async function changePassword(e) {
+  e.preventDefault();
+  const btn = e.submitter;
+  if (btn) btn.disabled = true;
+  try {
+    await api('changePassword', { oldPassword: $('oldPass').value, newPassword: $('newPass').value });
+    $('passDialog').classList.add('hidden');
+    alert('Password berhasil diganti.');
+  } catch (err) {
+    if (err.needLogin) return handleError(err);
+    $('passMsg').textContent = err.message;
+    $('passMsg').classList.remove('hidden');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// =====================================================================
+// Kelola akun (khusus admin)
+// =====================================================================
 async function showMembers() {
   document.title = 'Kelola akun · Album Keluarga';
   showView('membersView');
   $('memberList').innerHTML = '';
   setLoading(true);
   try {
-    renderMembers(await loadMembers());
+    renderMembers((await api('listUsers')).users || []);
   } catch (e) {
-    handleError(e, 'Gagal memuat anggota');
+    handleError(e, 'Gagal memuat akun');
   } finally {
     setLoading(false);
   }
 }
 
-async function loadMembers() {
-  const data = await gjson(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}/permissions?` + q({
-    fields: 'permissions(id, type, role, emailAddress, displayName, photoLink)',
-    pageSize: 100,
-  }));
-  const order = { owner: 0, organizer: 1, fileOrganizer: 1, writer: 2, commenter: 3, reader: 3 };
-  return (data.permissions || [])
-    .filter((p) => p.type === 'user' || p.type === 'group')
-    .sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) ||
-      String(a.displayName || a.emailAddress).localeCompare(String(b.displayName || b.emailAddress)));
-}
-
-function renderMembers(members) {
+function renderMembers(users) {
   const list = $('memberList');
   list.innerHTML = '';
-  for (const p of members) {
+  for (const u of users) {
     const li = document.createElement('li');
     li.className = 'member';
 
     const avatar = document.createElement('div');
     avatar.className = 'member-avatar';
-    if (p.photoLink) {
-      const img = document.createElement('img');
-      img.src = p.photoLink;
-      img.alt = '';
-      img.referrerPolicy = 'no-referrer';
-      avatar.appendChild(img);
-    } else {
-      avatar.textContent = (p.displayName || p.emailAddress || '?').charAt(0).toUpperCase();
-    }
+    avatar.textContent = (u.name || u.username).charAt(0).toUpperCase();
     li.appendChild(avatar);
 
     const info = document.createElement('div');
     info.className = 'member-info';
     const name = document.createElement('div');
     name.className = 'member-name';
-    name.textContent = p.displayName || p.emailAddress;
+    name.textContent = u.name;
     const sub = document.createElement('div');
     sub.className = 'member-sub';
-    sub.textContent = [p.emailAddress, ROLE_LABEL[p.role] || p.role].filter(Boolean).join(' · ');
+    sub.textContent = `@${u.username} · ${u.role === 'admin' ? 'Admin' : 'Anggota'}`;
     info.appendChild(name);
     info.appendChild(sub);
     li.appendChild(info);
 
-    const isSelf = (p.emailAddress || '').toLowerCase() === state.me.email;
-    if (p.role !== 'owner' && !isSelf) {
+    const actions = document.createElement('div');
+    actions.className = 'member-actions';
+    const reset = document.createElement('button');
+    reset.className = 'ghost small';
+    reset.textContent = '🔑 Reset';
+    reset.title = 'Ganti password akun ini';
+    reset.addEventListener('click', () => resetPassword(u));
+    actions.appendChild(reset);
+
+    if (u.username !== state.me.username) {
       const rm = document.createElement('button');
       rm.className = 'ghost small danger-text';
       rm.textContent = 'Hapus';
-      rm.addEventListener('click', () => removeMember(p));
-      li.appendChild(rm);
+      rm.addEventListener('click', () => removeMember(u));
+      actions.appendChild(rm);
     }
-    list.appendChild(li);
-  }
-  if (!members.length) {
-    const li = document.createElement('li');
-    li.className = 'muted';
-    li.textContent = 'Belum ada anggota.';
+    li.appendChild(actions);
     list.appendChild(li);
   }
 }
 
 async function addMember(e) {
   e.preventDefault();
-  const input = $('memberEmail');
-  const email = input.value.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    alert('Format email tidak valid.');
-    return;
-  }
   const btn = e.submitter || $('addMemberForm').querySelector('button[type=submit]');
+  const name = $('memberName').value.trim();
+  const username = $('memberUser').value.trim().toLowerCase();
+  const password = $('memberPass').value;
+  const role = $('memberAdmin').checked ? 'admin' : 'member';
   btn.disabled = true;
   try {
-    const existing = await loadMembers();
-    if (existing.some((p) => (p.emailAddress || '').toLowerCase() === email)) {
-      alert(`${email} sudah menjadi anggota.`);
-      return;
-    }
-    await gfetch(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}/permissions?` + q({
-      sendNotificationEmail: 'false',
-      fields: 'id',
-    }), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'user', role: 'writer', emailAddress: email }),
-    });
-    input.value = '';
-    renderMembers(await loadMembers());
-    alert(`${email} berhasil ditambahkan.\nKirim link aplikasi ke dia, lalu minta masuk dengan akun Google tersebut.`);
+    await api('addUser', { name, username, password, role });
+    $('addMemberForm').reset();
+    renderMembers((await api('listUsers')).users || []);
+    alert(`Akun dibuat.\n\nNama: ${name}\nUsername: ${username}\nPassword: ${password}\n\nKirim link aplikasi dan data login ini ke ${name}.`);
   } catch (err) {
-    if (err.needLogin) return handleError(err);
-    const notGoogle = err.status === 400 && /notif|google account|not.*valid/i.test(err.message);
-    alert(notGoogle
-      ? `${email} sepertinya bukan akun Google. Pakai alamat Gmail atau akun Google.`
-      : 'Gagal menambah anggota: ' + err.message);
+    handleError(err, 'Gagal membuat akun');
   } finally {
     btn.disabled = false;
   }
 }
 
-async function removeMember(p) {
-  const who = p.displayName || p.emailAddress;
-  if (!confirm(`Hapus ${who} dari Album Keluarga?\nDia tidak bisa membuka album lagi. Foto yang sudah dia upload tetap ada.`)) return;
+async function resetPassword(u) {
+  const password = prompt(`Password baru untuk ${u.name} (@${u.username}):`);
+  if (password === null) return;
+  if (password.length < 4) { alert('Password minimal 4 karakter'); return; }
   try {
-    await gfetch(`${DRIVE}/files/${encodeURIComponent(CFG.FOLDER_ID)}/permissions/${encodeURIComponent(p.id)}`, {
-      method: 'DELETE',
-    });
-    renderMembers(await loadMembers());
+    await api('resetPassword', { username: u.username, password });
+    alert(`Password ${u.name} sudah diganti.`);
   } catch (err) {
-    handleError(err, 'Gagal menghapus anggota');
+    handleError(err, 'Gagal mengganti password');
+  }
+}
+
+async function removeMember(u) {
+  if (!confirm(`Hapus akun ${u.name} (@${u.username})?\nDia tidak bisa masuk lagi. Foto yang sudah dia upload tetap ada.`)) return;
+  try {
+    await api('removeUser', { username: u.username });
+    renderMembers((await api('listUsers')).users || []);
+  } catch (err) {
+    handleError(err, 'Gagal menghapus akun');
   }
 }
 
 async function shareAppLink() {
   const url = location.origin + location.pathname;
-  const text = 'Album Keluarga: buka link ini lalu masuk dengan akun Google kamu.';
+  const text = 'Album Keluarga: buka link ini lalu masuk dengan username & password dari admin.';
   try {
     if (navigator.share) {
       await navigator.share({ title: 'Album Keluarga', text, url });
@@ -1114,7 +881,7 @@ async function shareAppLink() {
     await navigator.clipboard.writeText(url);
     alert('Link disalin:\n' + url);
   } catch (e) {
-    if (e && e.name === 'AbortError') return; // pengguna menutup menu bagikan
+    if (e && e.name === 'AbortError') return;
     prompt('Salin link ini:', url);
   }
 }
