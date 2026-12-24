@@ -406,7 +406,7 @@ async function loadFiles(reset) {
   state.loading = true;
   $('loadMore').disabled = true;
   setLoading(true);
-  if (reset) { state.files = []; state.nextPageToken = null; }
+  if (reset) { state.files = []; state.nextPageToken = null; thumbTries.clear(); }
 
   try {
     const data = await api('listFiles', { albumId, pageToken: state.nextPageToken || undefined });
@@ -425,6 +425,7 @@ async function loadFiles(reset) {
     $('loadMore').classList.toggle('hidden', !state.nextPageToken);
     refreshUserFilter();
     renderFiles();
+    waitForNewThumbs(albumId);
   }
 }
 
@@ -491,22 +492,52 @@ function renderFiles() {
 
 // Thumbnail diambil lewat server (file di Drive tetap privat), per kelompok
 let thumbsBusy = false;
+const thumbTries = new Map(); // supaya yang gagal dicoba lagi, tapi tidak tanpa henti
+const MAX_THUMB_TRIES = 3;
+
+// Setelah upload, Drive butuh beberapa detik untuk membuat thumbnail: cek ulang berkala
+let thumbTimer = null;
+function waitForNewThumbs(albumId, attempt = 1) {
+  clearTimeout(thumbTimer);
+  if (attempt > 6 || !state.files.some((f) => !f.hasThumb)) return;
+  thumbTimer = setTimeout(async () => {
+    if (!state.album || state.album.id !== albumId) return;
+    try {
+      const data = await api('listFiles', { albumId });
+      if (!state.album || state.album.id !== albumId) return;
+      const ready = new Set((data.files || []).filter((f) => f.hasThumb).map((f) => f.id));
+      let changed = false;
+      for (const f of state.files) if (!f.hasThumb && ready.has(f.id)) { f.hasThumb = true; changed = true; }
+      if (changed) renderFiles();
+    } catch (e) {
+      if (e.needLogin) return handleError(e);
+    }
+    waitForNewThumbs(albumId, attempt + 1);
+  }, 4000 * attempt);
+}
 async function loadThumbs() {
   if (thumbsBusy) return;
   thumbsBusy = true;
   try {
     for (;;) {
       const albumId = state.album && state.album.id;
-      const need = state.files.filter((f) => f.hasThumb && !state.thumbs.has(f.id)).slice(0, THUMB_BATCH);
+      const need = state.files
+        .filter((f) => f.hasThumb && !state.thumbs.has(f.id) && (thumbTries.get(f.id) || 0) < MAX_THUMB_TRIES)
+        .slice(0, THUMB_BATCH);
       if (!need.length) break;
       let data;
       try {
         data = await api('thumbs', { ids: need.map((f) => f.id), size: 400 }, { retries: 1 });
       } catch (e) {
         if (e.needLogin) return handleError(e);
-        break;
+        data = {};
       }
-      for (const f of need) state.thumbs.set(f.id, (data.thumbs || {})[f.id] || '');
+      for (const f of need) {
+        const src = (data.thumbs || {})[f.id];
+        if (src) state.thumbs.set(f.id, src);
+        else thumbTries.set(f.id, (thumbTries.get(f.id) || 0) + 1);
+      }
+      if (need.some((f) => !state.thumbs.has(f.id))) await sleep(1500);
       if (!state.album || state.album.id !== albumId) continue;
       for (const f of need) {
         const src = state.thumbs.get(f.id);
