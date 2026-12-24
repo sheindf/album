@@ -27,7 +27,7 @@
       <div class="me">
         <img id="avatar" alt="" referrerpolicy="no-referrer">
         <span id="myName"></span>
-        <a id="manageBtn" class="ghost small hidden" href="#/akun">👥 Kelola akun</a>
+        <button id="manageBtn" class="ghost small" type="button">🔐 Admin</button>
         <button id="logout" class="ghost small">Keluar</button>
       </div>
     </header>
@@ -47,6 +47,10 @@
       <div class="album-header">
         <button id="backBtn" class="ghost small">← Semua album</button>
         <h2 id="albumTitle"></h2>
+        <div id="albumActions" class="album-actions hidden">
+          <button id="renameAlbumBtn" class="ghost small" type="button">✏️ Ganti nama</button>
+          <button id="deleteAlbumBtn" class="ghost small danger-text hidden" type="button">🗑️ Hapus album</button>
+        </div>
       </div>
       <div class="toolbar">
         <label class="btn primary" for="fileInput">⬆️ Upload ke album ini</label>
@@ -76,6 +80,7 @@
       <div class="album-header">
         <a class="ghost small" href="#/">← Semua album</a>
         <h2>👥 Kelola akun</h2>
+        <button id="adminLogoutBtn" class="ghost small hidden" type="button">🔒 Keluar admin</button>
       </div>
       <div class="panel">
         <p class="muted small-text">Tambahkan akun Google (Gmail) anggota keluarga. Mereka bisa langsung masuk ke aplikasi, melihat semua album, membuat album, dan upload.</p>
@@ -94,6 +99,21 @@
 
     <p id="loading" class="muted center hidden">Memuat…</p>
   </section>
+
+  <!-- Login admin -->
+  <div id="adminDialog" class="modal hidden">
+    <form id="adminForm" class="modal-card">
+      <h3>🔐 Login admin</h3>
+      <p class="muted small-text">Masuk sebagai admin untuk mengelola akun anggota keluarga.</p>
+      <input id="adminUser" type="text" placeholder="Username" autocomplete="username" autocapitalize="off" required>
+      <input id="adminPass" type="password" placeholder="Password" autocomplete="current-password" required>
+      <p id="adminMsg" class="login-msg hidden"></p>
+      <div class="modal-actions">
+        <button id="adminCancel" class="ghost" type="button">Batal</button>
+        <button class="btn primary" type="submit">Masuk</button>
+      </div>
+    </form>
+  </div>
 
   <div id="viewer" class="viewer hidden">
     <button id="closeViewer" class="viewer-close" aria-label="Tutup">✕</button>

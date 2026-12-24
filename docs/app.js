@@ -12,6 +12,7 @@ const FILE_FIELDS =
   'id, name, mimeType, size, createdTime, appProperties, thumbnailLink, webViewLink';
 const TOKEN_KEY = 'albumKeluarga.token';
 const ME_KEY = 'albumKeluarga.me';
+const ADMIN_KEY = 'albumKeluarga.admin';
 
 const LOOSE_ALBUM = { id: 'root', name: 'Tanpa album' };
 
@@ -110,7 +111,7 @@ function storedMe() {
 
 function clearSession(keepMe) {
   localStorage.removeItem(TOKEN_KEY);
-  if (!keepMe) localStorage.removeItem(ME_KEY);
+  if (!keepMe) { localStorage.removeItem(ME_KEY); localStorage.removeItem(ADMIN_KEY); }
 }
 
 // Pemanggil Drive API dengan token pengguna
@@ -239,15 +240,24 @@ async function startApp() {
   state.me = storedMe();
   $('login').classList.add('hidden');
   $('app').classList.remove('hidden');
-  $('myName').textContent = state.me.name || state.me.email;
+  $('myName').textContent = state.me.email.split('@')[0];
   if (state.me.picture) $('avatar').src = state.me.picture;
-  $('manageBtn').classList.toggle('hidden', !isAdmin());
+  updateAdminUi();
 
   if (!wired) {
     wired = true;
     $('addMemberForm').addEventListener('submit', addMember);
     $('shareLinkBtn').addEventListener('click', shareAppLink);
     $('newAlbumBtn').addEventListener('click', createAlbum);
+    $('manageBtn').addEventListener('click', () => {
+      if (isAdmin()) location.hash = '#/akun';
+      else openAdminDialog();
+    });
+    $('adminForm').addEventListener('submit', adminLogin);
+    $('adminCancel').addEventListener('click', closeAdminDialog);
+    $('adminLogoutBtn').addEventListener('click', adminLogout);
+    $('renameAlbumBtn').addEventListener('click', renameAlbum);
+    $('deleteAlbumBtn').addEventListener('click', deleteAlbum);
     $('backBtn').addEventListener('click', () => { location.hash = '#/'; });
     $('fileInput').addEventListener('change', (e) => uploadFiles(e.target.files));
     $('typeFilter').addEventListener('change', (e) => { state.filter.type = e.target.value; renderFiles(); });
@@ -275,8 +285,63 @@ async function route() {
   else await showAlbums();
 }
 
-function isAdmin() {
+function isAdminEmail() {
   return !!(state.me && CFG.ADMIN_EMAIL && state.me.email === CFG.ADMIN_EMAIL.toLowerCase());
+}
+
+// Admin = akun ADMIN_EMAIL, atau siapa saja yang sudah login admin (username + password)
+function isAdmin() {
+  return isAdminEmail() || localStorage.getItem(ADMIN_KEY) === '1';
+}
+
+function updateAdminUi() {
+  const admin = isAdmin();
+  $('manageBtn').textContent = admin ? '👥 Kelola akun' : '🔐 Admin';
+  $('adminLogoutBtn').classList.toggle('hidden', !admin || isAdminEmail());
+}
+
+// =====================================================================
+// Login admin (username + password)
+// =====================================================================
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function openAdminDialog() {
+  $('adminUser').value = '';
+  $('adminPass').value = '';
+  $('adminMsg').classList.add('hidden');
+  $('adminDialog').classList.remove('hidden');
+  setTimeout(() => $('adminUser').focus(), 50);
+}
+
+function closeAdminDialog() {
+  $('adminDialog').classList.add('hidden');
+}
+
+async function adminLogin(e) {
+  e.preventDefault();
+  const user = $('adminUser').value.trim().toLowerCase();
+  const hash = await sha256Hex($('adminPass').value);
+  const ok = user === String(CFG.ADMIN_USERNAME || '').toLowerCase()
+    && hash === String(CFG.ADMIN_PASSWORD_SHA256 || '').toLowerCase();
+  if (!ok) {
+    $('adminMsg').textContent = 'Username atau password salah.';
+    $('adminMsg').classList.remove('hidden');
+    $('adminPass').value = '';
+    return;
+  }
+  localStorage.setItem(ADMIN_KEY, '1');
+  closeAdminDialog();
+  updateAdminUi();
+  location.hash = '#/akun';
+}
+
+function adminLogout() {
+  localStorage.removeItem(ADMIN_KEY);
+  updateAdminUi();
+  location.hash = '#/';
 }
 
 // Tampilkan satu halaman, sembunyikan yang lain
@@ -340,7 +405,7 @@ async function loadAlbums() {
     }));
     for (const f of data.files || []) {
       const p = f.appProperties || {};
-      albums.push({ id: f.id, name: f.name, createdTime: f.createdTime, createdByName: p.createdByName || '' });
+      albums.push({ id: f.id, name: f.name, createdTime: f.createdTime, createdBy: p.createdBy || '', createdByName: p.createdByName || '' });
     }
     pageToken = data.nextPageToken;
   } while (pageToken);
@@ -396,7 +461,7 @@ function renderAlbums() {
     meta.className = 'album-meta';
     meta.textContent = a.loose
       ? 'Foto lama sebelum ada album'
-      : [formatDate(a.createdTime, false), a.createdByName].filter(Boolean).join(' · ');
+      : formatDate(a.createdTime, false);
     card.appendChild(meta);
 
     grid.appendChild(card);
@@ -424,10 +489,60 @@ async function createAlbum() {
         },
       }),
     });
-    state.albums.unshift({ id: f.id, name: f.name, createdTime: f.createdTime, createdByName: state.me.name });
+    state.albums.unshift({ id: f.id, name: f.name, createdTime: f.createdTime, createdBy: state.me.email, createdByName: state.me.name });
     location.hash = `#/album/${encodeURIComponent(f.id)}`;
   } catch (e) {
     handleError(e, 'Gagal membuat album');
+  }
+}
+
+function cleanAlbumName(raw) {
+  return String(raw || '').trim().replace(/\s+/g, ' ');
+}
+
+async function renameAlbum() {
+  const album = state.album;
+  if (!album || album.id === 'root') return;
+  const name = cleanAlbumName(prompt('Nama baru album:', album.name));
+  if (!name || name === album.name) return;
+  if (name.length > 100) { alert('Nama album maksimal 100 karakter'); return; }
+  try {
+    const f = await gjson(`${DRIVE}/files/${encodeURIComponent(album.id)}?fields=id,name`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    album.name = f.name;
+    const cached = state.albums.find((a) => a.id === album.id);
+    if (cached) cached.name = f.name;
+    $('albumTitle').textContent = f.name;
+    document.title = `${f.name} · Album Keluarga`;
+  } catch (e) {
+    handleError(e, 'Gagal mengganti nama album');
+  }
+}
+
+async function deleteAlbum() {
+  const album = state.album;
+  if (!album || album.id === 'root') return;
+  const count = state.files.length;
+  const more = state.nextPageToken ? '+' : '';
+  const isi = count ? `\n\nAlbum ini berisi ${count}${more} foto/video yang ikut terhapus.` : '';
+  if (!confirm(`Hapus album "${album.name}"?${isi}\n\nAlbum dipindah ke Sampah Google Drive pemiliknya dan masih bisa dipulihkan dari sana selama 30 hari.`)) return;
+  try {
+    await gfetch(`${DRIVE}/files/${encodeURIComponent(album.id)}?fields=id`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    });
+    state.albums = state.albums.filter((a) => a.id !== album.id);
+    location.hash = '#/';
+  } catch (e) {
+    if (e.status === 403) {
+      alert('Album ini hanya bisa dihapus oleh orang yang membuatnya' + (album.createdBy ? ` (${album.createdBy})` : '') + '.');
+      return;
+    }
+    handleError(e, 'Gagal menghapus album');
   }
 }
 
@@ -440,11 +555,11 @@ async function openAlbum(albumId) {
   let album = albumId === 'root' ? LOOSE_ALBUM : state.albums.find((a) => a.id === albumId);
   if (!album) {
     try {
-      const f = await gjson(`${DRIVE}/files/${encodeURIComponent(albumId)}?fields=id,name,mimeType,parents,trashed`);
+      const f = await gjson(`${DRIVE}/files/${encodeURIComponent(albumId)}?fields=id,name,mimeType,parents,trashed,appProperties`);
       if (f.trashed || f.mimeType !== FOLDER_MIME || !(f.parents || []).includes(CFG.FOLDER_ID)) {
         throw new Error('Album tidak ditemukan');
       }
-      album = { id: f.id, name: f.name };
+      album = { id: f.id, name: f.name, createdBy: (f.appProperties || {}).createdBy || '' };
     } catch (e) {
       handleError(e.status === 404 ? new Error('Album tidak ditemukan') : e);
       if (!e.needLogin) location.hash = '#/';
@@ -456,6 +571,8 @@ async function openAlbum(albumId) {
   state.filter = { type: 'all', user: '' };
   $('typeFilter').value = 'all';
   $('albumTitle').textContent = album.name;
+  $('albumActions').classList.toggle('hidden', !!album.loose || album.id === 'root');
+  $('deleteAlbumBtn').classList.toggle('hidden', !(isAdmin() || album.createdBy === state.me.email));
   document.title = `${album.name} · Album Keluarga`;
   $('grid').innerHTML = '';
   state.loading = false; // permintaan album sebelumnya diabaikan lewat cek albumId
