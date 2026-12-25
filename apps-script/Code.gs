@@ -306,21 +306,30 @@ function cleanId_(id) {
   return id;
 }
 
-// Pastikan file/album berada di dalam folder Album Keluarga
-function getInFolder_(id, fields, allowRoot) {
+var MAX_DEPTH = 10; // folder di dalam folder
+
+// Telusuri induk sampai folder Album Keluarga. Hasil: daftar folder dari atas ke induk langsung, atau null
+function ancestors_(parents) {
+  var chain = [];
+  var next = parents || [];
+  for (var depth = 0; depth <= MAX_DEPTH && next.length; depth++) {
+    if (next.indexOf(FOLDER_ID) >= 0) return chain;
+    var p = driveJson_('get', DRIVE + '/files/' + next[0] + '?fields=id,name,parents,trashed,appProperties');
+    if (p.trashed) return null;
+    chain.unshift({ id: p.id, name: p.name, createdBy: (p.appProperties || {}).createdBy || '' });
+    next = p.parents || [];
+  }
+  return null;
+}
+
+// Pastikan file/folder berada di dalam folder Album Keluarga
+function getInFolder_(id, fields) {
   id = cleanId_(id);
   var f = driveJson_('get', DRIVE + '/files/' + id + '?' + qs_({ fields: 'id,trashed,parents,' + fields }));
   if (f.trashed) fail_('Tidak ditemukan');
-  var parents = f.parents || [];
-  if (parents.indexOf(FOLDER_ID) >= 0) return f;
-  if (allowRoot) {
-    // file di dalam album (album berada di dalam FOLDER_ID)
-    for (var i = 0; i < parents.length; i++) {
-      var p = driveJson_('get', DRIVE + '/files/' + parents[i] + '?fields=id,parents,trashed');
-      if (!p.trashed && (p.parents || []).indexOf(FOLDER_ID) >= 0) return f;
-    }
-  }
-  fail_('Tidak ditemukan');
+  f.ancestors = ancestors_(f.parents);
+  if (!f.ancestors) fail_('Tidak ditemukan');
+  return f;
 }
 
 function albumParent_(albumId) {
@@ -337,12 +346,21 @@ function cleanAlbumName_(name) {
   return name;
 }
 
-function listAlbums_() {
+// Daftar folder di dalam parentId (kosong = halaman utama)
+function listAlbums_(req) {
+  var parentId = FOLDER_ID;
+  var path = [];
+  if (req.parentId && req.parentId !== 'root') {
+    var here = getInFolder_(req.parentId, 'name,mimeType,appProperties');
+    if (here.mimeType !== FOLDER_MIME) fail_('Album tidak ditemukan');
+    parentId = here.id;
+    path = here.ancestors.concat([{ id: here.id, name: here.name, createdBy: (here.appProperties || {}).createdBy || '' }]);
+  }
   var albums = [];
   var pageToken;
   do {
     var data = driveJson_('get', DRIVE + '/files?' + qs_({
-      q: "'" + FOLDER_ID + "' in parents and trashed = false and mimeType = '" + FOLDER_MIME + "'",
+      q: "'" + parentId + "' in parents and trashed = false and mimeType = '" + FOLDER_MIME + "'",
       fields: 'nextPageToken, files(id, name, createdTime, appProperties)',
       orderBy: 'createdTime desc',
       pageSize: 200,
@@ -355,20 +373,31 @@ function listAlbums_() {
     pageToken = data.nextPageToken;
   } while (pageToken);
 
-  var loose = driveJson_('get', DRIVE + '/files?' + qs_({
-    q: "'" + FOLDER_ID + "' in parents and trashed = false and " + MEDIA_Q,
-    fields: 'files(id)',
-    pageSize: 1,
-  }));
-  return { albums: albums, hasLoose: (loose.files || []).length > 0 };
+  var hasLoose = false;
+  if (parentId === FOLDER_ID) {
+    var loose = driveJson_('get', DRIVE + '/files?' + qs_({
+      q: "'" + FOLDER_ID + "' in parents and trashed = false and " + MEDIA_Q,
+      fields: 'files(id)',
+      pageSize: 1,
+    }));
+    hasLoose = (loose.files || []).length > 0;
+  }
+  return { albums: albums, hasLoose: hasLoose, path: path };
 }
 
 function createAlbum_(req, user) {
   var name = cleanAlbumName_(req.name);
+  var parentId = FOLDER_ID;
+  if (req.parentId && req.parentId !== 'root') {
+    var parent = getInFolder_(req.parentId, 'mimeType');
+    if (parent.mimeType !== FOLDER_MIME) fail_('Album tidak ditemukan');
+    if (parent.ancestors.length >= MAX_DEPTH - 1) fail_('Folder sudah terlalu dalam');
+    parentId = parent.id;
+  }
   var f = driveJson_('post', DRIVE + '/files?fields=id,name,createdTime', {
     name: name,
     mimeType: FOLDER_MIME,
-    parents: [FOLDER_ID],
+    parents: [parentId],
     appProperties: { createdBy: user.username },
   });
   return { album: { id: f.id, name: f.name, createdTime: f.createdTime, createdBy: user.username } };
@@ -432,7 +461,7 @@ function thumbs_(req) {
   var missing = ids.filter(function (id) { return !links['th:' + id]; });
   missing.forEach(function (id) {
     try {
-      var f = getInFolder_(id, 'thumbnailLink', true);
+      var f = getInFolder_(id, 'thumbnailLink');
       if (f.thumbnailLink) { links['th:' + id] = f.thumbnailLink; cache.put('th:' + id, f.thumbnailLink, 3 * 3600); }
     } catch (e) { /* lewati */ }
   });
@@ -460,7 +489,7 @@ function download_(req) {
   var id = cleanId_(req.id);
   var offset = Math.max(0, Number(req.offset) || 0);
   var length = Math.max(1, Math.min(MAX_CHUNK, Number(req.length) || 4 * 1024 * 1024));
-  if (offset === 0 || req.check) getInFolder_(id, 'id', true);
+  if (offset === 0 || req.check) getInFolder_(id, 'id');
   var res = drive_('get', DRIVE + '/files/' + id + '?alt=media', undefined, { Range: 'bytes=' + offset + '-' + (offset + length - 1) });
   var total = 0;
   var cr = res.getHeaders()['Content-Range'] || res.getHeaders()['content-range'] || '';
@@ -515,7 +544,7 @@ function uploadChunk_(req, user) {
 }
 
 function deleteFile_(req, user) {
-  var f = getInFolder_(req.id, 'appProperties', true);
+  var f = getInFolder_(req.id, 'appProperties');
   var by = (f.appProperties || {}).uploadedBy || '';
   if (user.role !== 'admin' && by !== user.username) fail_('Hanya admin atau pengunggah yang bisa menghapus file ini');
   driveJson_('patch', DRIVE + '/files/' + f.id + '?fields=id', { trashed: true });

@@ -398,3 +398,10 @@ a.ghost { text-decoration: none; display: inline-block; }
 .group-head > span:last-child { font-size: 12px; color: #6b7785; }
 .group-check { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #aab4c0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; font-weight: 700; }
 .group-head.selected .group-check { background: #1f6feb; border-color: #1f6feb; }
+
+/* Folder di dalam folder */
+.album-link { display: block; text-decoration: none; color: inherit; }
+.folder-tools { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.folder-grid:empty { display: none; }
+.crumbs { padding: 0 14px 4px; font-size: 13px; color: #6b7785; overflow-wrap: anywhere; }
+.crumbs a { color: #1f6feb; text-decoration: none; }

@@ -26,6 +26,8 @@ const state = {
   albums: [],
   hasLooseFiles: false,
   album: null,
+  path: [], // folder dari atas sampai folder yang dibuka
+  folders: [], // folder di dalam folder yang dibuka
   files: [],
   nextPageToken: null,
   loading: false,
@@ -171,12 +173,13 @@ async function startApp() {
     $('addMemberForm').addEventListener('submit', addMember);
     $('shareLinkBtn').addEventListener('click', shareAppLink);
     $('newAlbumBtn').addEventListener('click', createAlbum);
-    $('renameAlbumBtn').addEventListener('click', renameAlbum);
-    $('deleteAlbumBtn').addEventListener('click', deleteAlbum);
+    $('renameAlbumBtn').addEventListener('click', () => renameFolder(state.album));
+    $('deleteAlbumBtn').addEventListener('click', () => deleteFolder(state.album));
+    $('newFolderBtn').addEventListener('click', createFolder);
     $('passwordBtn').addEventListener('click', openPassDialog);
     $('passForm').addEventListener('submit', changePassword);
     $('passCancel').addEventListener('click', () => $('passDialog').classList.add('hidden'));
-    $('backBtn').addEventListener('click', () => { location.hash = '#/'; });
+    $('backBtn').addEventListener('click', () => { location.hash = parentHash(); });
     $('fileInput').addEventListener('change', (e) => uploadFiles(e.target.files));
     $('typeFilter').addEventListener('change', (e) => { state.filter.type = e.target.value; renderFiles(); });
     $('userFilter').addEventListener('change', (e) => { state.filter.user = e.target.value; renderFiles(); });
@@ -301,84 +304,147 @@ async function showAlbums() {
   }
 }
 
+function folderHash(folder) {
+  return folder ? `#/album/${encodeURIComponent(folder.id)}` : '#/';
+}
+
+const parentHash = () => folderHash(state.path[state.path.length - 2]);
+
+function canDeleteFolder(f) {
+  return isAdmin() || f.createdBy === state.me.username;
+}
+
+function folderCard(a) {
+  const card = document.createElement('div');
+  card.className = 'album-card' + (a.loose ? ' loose' : '');
+
+  const link = document.createElement('a');
+  link.className = 'album-link';
+  link.href = folderHash(a);
+  const icon = document.createElement('div');
+  icon.className = 'album-icon';
+  icon.textContent = a.loose ? '🗂️' : '📁';
+  const name = document.createElement('div');
+  name.className = 'album-name';
+  name.textContent = a.name;
+  const meta = document.createElement('div');
+  meta.className = 'album-meta';
+  meta.textContent = a.loose ? 'Foto lama sebelum ada album' : formatDate(a.createdTime, false);
+  link.append(icon, name, meta);
+  card.appendChild(link);
+
+  if (!a.loose) {
+    const tools = document.createElement('div');
+    tools.className = 'folder-tools';
+    const add = (text, label, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ghost small';
+      b.textContent = text;
+      b.title = label;
+      b.setAttribute('aria-label', `${label} ${a.name}`);
+      b.addEventListener('click', fn);
+      tools.appendChild(b);
+    };
+    add('✏️', 'Ganti nama', () => renameFolder(a));
+    if (canDeleteFolder(a)) add('🗑️', 'Hapus folder', () => deleteFolder(a));
+    card.appendChild(tools);
+  }
+  return card;
+}
+
 function renderAlbums() {
-  const grid = $('albumGrid');
-  grid.innerHTML = '';
   const list = [...state.albums];
   if (state.hasLooseFiles) list.push(LOOSE_ALBUM);
-
-  for (const a of list) {
-    const card = document.createElement('a');
-    card.className = 'album-card' + (a.loose ? ' loose' : '');
-    card.href = `#/album/${encodeURIComponent(a.id)}`;
-
-    const icon = document.createElement('div');
-    icon.className = 'album-icon';
-    icon.textContent = a.loose ? '🗂️' : '📁';
-    card.appendChild(icon);
-
-    const name = document.createElement('div');
-    name.className = 'album-name';
-    name.textContent = a.name;
-    card.appendChild(name);
-
-    const meta = document.createElement('div');
-    meta.className = 'album-meta';
-    meta.textContent = a.loose ? 'Foto lama sebelum ada album' : formatDate(a.createdTime, false);
-    card.appendChild(meta);
-
-    grid.appendChild(card);
-  }
+  $('albumGrid').replaceChildren(...list.map(folderCard));
   $('albumsEmpty').classList.toggle('hidden', list.length > 0);
+}
+
+function renderFolders() {
+  $('folderGrid').replaceChildren(...state.folders.map(folderCard));
+}
+
+function renderCrumbs() {
+  const nav = $('crumbs');
+  const link = (text, folder) => {
+    const a = document.createElement('a');
+    a.href = folderHash(folder);
+    a.textContent = text;
+    return a;
+  };
+  nav.replaceChildren(link('Semua album', null));
+  state.path.forEach((f, i) => {
+    nav.append(' › ', i === state.path.length - 1 ? f.name : link(f.name, f));
+  });
 }
 
 function cleanAlbumName(raw) {
   return String(raw || '').trim().replace(/\s+/g, ' ');
 }
 
+function askName(label, current) {
+  const name = cleanAlbumName(prompt(label, current || ''));
+  if (name.length > 100) { alert('Nama maksimal 100 karakter'); return ''; }
+  return name;
+}
+
 async function createAlbum() {
-  const name = cleanAlbumName(prompt('Nama album / dokumentasi?\nContoh: Liburan Bali Des 2026'));
+  const name = askName('Nama album / dokumentasi?\nContoh: Liburan Bali Des 2026');
   if (!name) return;
-  if (name.length > 100) { alert('Nama album maksimal 100 karakter'); return; }
   try {
     const { album } = await api('createAlbum', { name });
     state.albums.unshift(album);
-    location.hash = `#/album/${encodeURIComponent(album.id)}`;
+    location.hash = folderHash(album);
   } catch (e) {
     handleError(e, 'Gagal membuat album');
   }
 }
 
-async function renameAlbum() {
-  const album = state.album;
-  if (!album || album.loose) return;
-  const name = cleanAlbumName(prompt('Nama baru album:', album.name));
-  if (!name || name === album.name) return;
-  if (name.length > 100) { alert('Nama album maksimal 100 karakter'); return; }
+async function createFolder() {
+  const parent = state.album;
+  if (!parent || parent.loose) return;
+  const name = askName(`Nama folder baru di dalam "${parent.name}"?\nContoh: Hari 1`);
+  if (!name) return;
   try {
-    const res = await api('renameAlbum', { id: album.id, name });
-    album.name = res.album.name;
-    const cached = state.albums.find((a) => a.id === album.id);
-    if (cached) cached.name = album.name;
-    $('albumTitle').textContent = album.name;
-    document.title = `${album.name} · Album Keluarga`;
+    const { album } = await api('createAlbum', { name, parentId: parent.id });
+    if (state.album !== parent) return;
+    state.folders.unshift(album);
+    renderFolders();
+    renderFiles();
   } catch (e) {
-    handleError(e, 'Gagal mengganti nama album');
+    handleError(e, 'Gagal membuat folder');
   }
 }
 
-async function deleteAlbum() {
-  const album = state.album;
-  if (!album || album.loose) return;
-  const count = state.files.length;
-  const isi = count ? `\n\nAlbum ini berisi ${count}${state.nextPageToken ? '+' : ''} foto/video yang ikut terhapus.` : '';
-  if (!confirm(`Hapus album "${album.name}"?${isi}\n\nAlbum dipindah ke Sampah Google Drive admin dan masih bisa dipulihkan dari sana selama 30 hari.`)) return;
+async function renameFolder(folder) {
+  if (!folder || folder.loose) return;
+  const name = askName('Nama baru folder:', folder.name);
+  if (!name || name === folder.name) return;
   try {
-    await api('deleteAlbum', { id: album.id });
-    state.albums = state.albums.filter((a) => a.id !== album.id);
-    location.hash = '#/';
+    const res = await api('renameAlbum', { id: folder.id, name });
+    for (const f of [folder, ...state.albums, ...state.folders, ...state.path]) if (f.id === folder.id) f.name = res.album.name;
+    if (!state.album) renderAlbums();
+    else { setAlbumHeader(); renderFolders(); }
   } catch (e) {
-    handleError(e, 'Gagal menghapus album');
+    handleError(e, 'Gagal mengganti nama');
+  }
+}
+
+async function deleteFolder(folder) {
+  if (!folder || folder.loose) return;
+  const isOpen = state.album && state.album.id === folder.id;
+  let isi = 'Semua isinya (foto, video, dan folder di dalamnya) ikut terhapus.';
+  if (isOpen && !state.files.length && !state.folders.length) isi = 'Folder ini kosong.';
+  if (!confirm(`Hapus folder "${folder.name}"?\n\n${isi}\n\nDipindah ke Sampah Google Drive admin dan masih bisa dipulihkan dari sana selama 30 hari.`)) return;
+  try {
+    await api('deleteAlbum', { id: folder.id });
+    state.albums = state.albums.filter((a) => a.id !== folder.id);
+    state.folders = state.folders.filter((a) => a.id !== folder.id);
+    if (isOpen) location.hash = parentHash();
+    else if (!state.album) renderAlbums();
+    else { renderFolders(); renderFiles(); }
+  } catch (e) {
+    handleError(e, 'Gagal menghapus folder');
   }
 }
 
@@ -387,25 +453,37 @@ async function deleteAlbum() {
 // =====================================================================
 async function openAlbum(albumId) {
   showView('albumView');
-  let album = albumId === 'root' ? LOOSE_ALBUM : state.albums.find((a) => a.id === albumId);
-  if (!album) album = { id: albumId, name: '…', createdBy: '' };
+  const loose = albumId === 'root';
+  const known = [...state.folders, ...state.albums].find((a) => a.id === albumId);
+  const album = loose ? LOOSE_ALBUM : { createdBy: '', name: '…', ...known, id: albumId };
 
   state.album = album;
+  state.path = [...(known && state.path.length && state.folders.includes(known) ? state.path : []), album];
+  state.folders = [];
   state.filter = { type: 'all', user: '' };
   $('typeFilter').value = 'all';
+  $('newFolderBtn').classList.toggle('hidden', loose);
   setAlbumHeader();
+  renderFolders();
   $('grid').innerHTML = '';
   state.loading = false;
-  await loadFiles(true);
+  await Promise.all([loadFiles(true), loose ? null : loadFolders(album)]);
+}
 
-  // Album dibuka langsung dari link: ambil namanya
-  if (album.name === '…' && state.album === album) {
-    try {
-      const data = await api('listAlbums');
-      state.albums = data.albums || [];
-      const found = state.albums.find((a) => a.id === albumId);
-      if (found) { Object.assign(album, found); setAlbumHeader(); }
-    } catch { /* abaikan */ }
+// Folder di dalam folder ini, sekaligus jalur folder di atasnya
+async function loadFolders(album) {
+  try {
+    const data = await api('listAlbums', { parentId: album.id });
+    if (state.album !== album) return;
+    const path = data.path || [];
+    Object.assign(album, path[path.length - 1]);
+    state.path = [...path.slice(0, -1), album];
+    state.folders = data.albums || [];
+    setAlbumHeader();
+    renderFolders();
+    renderFiles();
+  } catch (e) {
+    if (state.album === album && !/tidak ditemukan/i.test(e.message)) handleError(e, 'Gagal memuat folder');
   }
 }
 
@@ -414,7 +492,8 @@ function setAlbumHeader() {
   $('albumTitle').textContent = album.name;
   document.title = `${album.name} · Album Keluarga`;
   $('albumActions').classList.toggle('hidden', !!album.loose);
-  $('deleteAlbumBtn').classList.toggle('hidden', !(isAdmin() || album.createdBy === state.me.username));
+  $('deleteAlbumBtn').classList.toggle('hidden', !canDeleteFolder(album));
+  renderCrumbs();
 }
 
 async function loadFiles(reset) {
@@ -600,7 +679,7 @@ function renderFiles() {
 
     grid.appendChild(tile);
   }
-  $('empty').classList.toggle('hidden', items.length > 0 || state.loading);
+  $('empty').classList.toggle('hidden', items.length > 0 || state.folders.length > 0 || state.loading);
   updateSelection();
   loadThumbs();
 }

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#1f6feb">
   <meta name="apple-mobile-web-app-title" content="Album Keluarga">
   <title>Album Keluarga</title>
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 
@@ -48,15 +48,17 @@
     <!-- Halaman isi satu album -->
     <div id="albumView" class="hidden">
       <div class="album-header">
-        <button id="backBtn" class="ghost small">← Semua album</button>
+        <button id="backBtn" class="ghost small">← Kembali</button>
         <h2 id="albumTitle"></h2>
         <div id="albumActions" class="album-actions hidden">
           <button id="renameAlbumBtn" class="ghost small" type="button">✏️ Ganti nama</button>
-          <button id="deleteAlbumBtn" class="ghost small danger-text hidden" type="button">🗑️ Hapus album</button>
+          <button id="deleteAlbumBtn" class="ghost small danger-text hidden" type="button">🗑️ Hapus folder</button>
         </div>
       </div>
+      <nav id="crumbs" class="crumbs"></nav>
       <div class="toolbar">
-        <label class="btn primary" for="fileInput">⬆️ Upload ke album ini</label>
+        <label class="btn primary" for="fileInput">⬆️ Upload ke folder ini</label>
+        <button id="newFolderBtn" class="ghost" type="button">📁 Folder baru</button>
         <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden>
         <select id="typeFilter">
           <option value="all">Semua</option>
@@ -77,6 +79,8 @@
 
       <div id="uploadStatus" class="upload-status hidden"></div>
 
+      <div id="folderGrid" class="album-grid folder-grid"></div>
+
       <main id="grid" class="grid"></main>
 
       <div id="selectBar" class="select-bar hidden">
@@ -91,7 +95,7 @@
         </div>
       </div>
 
-      <p id="empty" class="muted center hidden">Album ini masih kosong. Tekan <b>Upload</b> untuk menambah foto atau video.</p>
+      <p id="empty" class="muted center hidden">Folder ini masih kosong. Tekan <b>Upload</b> untuk menambah foto atau video.</p>
       <div class="center">
         <button id="loadMore" class="ghost hidden">Muat lebih banyak</button>
       </div>
@@ -152,6 +156,6 @@
   </div>
 
   <script src="config.js"></script>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>
