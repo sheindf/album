@@ -353,10 +353,18 @@ function folderCard(a) {
   return card;
 }
 
+// Animasi masuk hanya saat halaman dibuka, bukan setiap kali digambar ulang
+function animateIn(el) {
+  el.classList.add('enter');
+  clearTimeout(el.enterTimer);
+  el.enterTimer = setTimeout(() => el.classList.remove('enter'), 900);
+}
+
 function renderAlbums() {
   const list = [...state.albums];
   if (state.hasLooseFiles) list.push(LOOSE_ALBUM);
   $('albumGrid').replaceChildren(...list.map(folderCard));
+  animateIn($('albumGrid'));
   $('albumsEmpty').classList.toggle('hidden', list.length > 0);
 }
 
@@ -461,6 +469,7 @@ async function openAlbum(albumId) {
   state.path = [...(known && state.path.length && state.folders.includes(known) ? state.path : []), album];
   state.folders = [];
   state.filter = { type: 'all', user: '' };
+  state.animate = true;
   $('typeFilter').value = 'all';
   $('newFolderBtn').classList.toggle('hidden', loose);
   setAlbumHeader();
@@ -481,6 +490,7 @@ async function loadFolders(album) {
     state.folders = data.albums || [];
     setAlbumHeader();
     renderFolders();
+    animateIn($('folderGrid'));
     renderFiles();
   } catch (e) {
     if (state.album === album && !/tidak ditemukan/i.test(e.message)) handleError(e, 'Gagal memuat folder');
@@ -681,6 +691,7 @@ function renderFiles() {
   }
   $('empty').classList.toggle('hidden', items.length > 0 || state.folders.length > 0 || state.loading);
   updateSelection();
+  if (state.animate && items.length) { state.animate = false; animateIn(grid); }
   loadThumbs();
 }
 
