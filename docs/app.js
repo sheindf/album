@@ -1104,7 +1104,9 @@ async function uploadFiles(fileList) {
   $('fileInput').value = '';
   if (!state.token) { handleError(new NeedLogin()); return; }
   if (state.album && state.album.id === album.id) await loadFiles(true);
-  setTimeout(() => status.classList.add('hidden'), 8000);
+  // Kalau gagal, pesannya tetap tampil beserta alasannya supaya bisa di-screenshot
+  if (failed.length) setStatus('Gagal upload: ' + failed.join('; '));
+  else setTimeout(() => status.classList.add('hidden'), 8000);
 }
 
 // =====================================================================
